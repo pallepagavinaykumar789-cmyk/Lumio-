@@ -77,6 +77,9 @@ class MainActivity : ComponentActivity() {
                 val discoveryError by vm.discoveryError.collectAsState()
                 val pairingState by vm.pairingState.collectAsState()
                 val lastProbe by vm.lastProbe.collectAsState()
+                val controlConnected by vm.controlConnected.collectAsState()
+                val pairedHost by vm.pairedHost.collectAsState()
+                val lastProtocolEvent by vm.lastProtocolEvent.collectAsState()
                 val wifiFeedback by vm.wifiFeedback.collectAsState()
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
@@ -147,11 +150,17 @@ class MainActivity : ComponentActivity() {
                                 discoveryError = discoveryError,
                                 pairingState = pairingState,
                                 lastProbe = lastProbe,
+                                controlConnected = controlConnected,
+                                pairedHost = pairedHost,
+                                lastProtocolEvent = lastProtocolEvent,
                                 feedback = wifiFeedback,
                                 onStartDiscovery = { vm.startWifiDiscovery() },
                                 onStopDiscovery = { vm.stopWifiDiscovery() },
                                 onProbeHost = { vm.probeTvHost(it) },
+                                onStartPairing = { vm.startPairing(it) },
                                 onSubmitPin = { vm.submitPairingPin(it) },
+                                onReconnectControl = { vm.reconnectControl() },
+                                onForgetPairing = { vm.forgetPairing() },
                             )
                             AppTab.HEALTH -> HealthMonitorScreen(
                                 snapshot = healthSnapshot,

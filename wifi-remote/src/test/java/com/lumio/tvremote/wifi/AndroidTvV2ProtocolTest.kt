@@ -1,0 +1,61 @@
+package com.lumio.tvremote.wifi
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayInputStream
+
+class AndroidTvV2ProtocolTest {
+
+    @Test
+    fun pairingRequest_roundTripsLengthDelimitedFrame() {
+        val framed = AndroidTvV2Client.buildPairingRequest("atvremote", "Lumio TV Remote")
+        val payload = ProtobufLite.readDelimitedFrame(ByteArrayInputStream(framed))!!
+        val msg = ProtobufLite.decode(payload)
+
+        assertEquals(2L, ProtobufLite.getVarint(msg, 1)) // protocol_version = 2
+        assertEquals(200L, ProtobufLite.getVarint(msg, 2)) // status = STATUS_OK
+        val req = ProtobufLite.getMessage(msg, 10)!!
+        assertEquals("atvremote", ProtobufLite.getString(req, 1))
+        assertEquals("Lumio TV Remote", ProtobufLite.getString(req, 2))
+    }
+
+    @Test
+    fun pairingOptionAndConfiguration_encodeHexLength6RoleInput() {
+        val optPayload = ProtobufLite.readDelimitedFrame(ByteArrayInputStream(AndroidTvV2Client.buildPairingOption()))!!
+        val opt = ProtobufLite.getMessage(ProtobufLite.decode(optPayload), 20)!!
+        val enc = ProtobufLite.getMessage(opt, 1)!!
+        assertEquals(3L, ProtobufLite.getVarint(enc, 1)) // ENCODING_TYPE_HEXADECIMAL
+        assertEquals(6L, ProtobufLite.getVarint(enc, 2)) // CODE_LENGTH
+        assertEquals(1L, ProtobufLite.getVarint(opt, 3)) // preferred_role = INPUT
+
+        val cfgPayload = ProtobufLite.readDelimitedFrame(ByteArrayInputStream(AndroidTvV2Client.buildPairingConfiguration()))!!
+        val cfg = ProtobufLite.getMessage(ProtobufLite.decode(cfgPayload), 30)!!
+        val cfgEnc = ProtobufLite.getMessage(cfg, 1)!!
+        assertEquals(3L, ProtobufLite.getVarint(cfgEnc, 1))
+        assertEquals(6L, ProtobufLite.getVarint(cfgEnc, 2))
+        assertEquals(1L, ProtobufLite.getVarint(cfg, 2)) // client_role = INPUT
+    }
+
+    @Test
+    fun pairingSecret_encodesExactBytes() {
+        val secret = ByteArray(32) { it.toByte() }
+        val payload = ProtobufLite.readDelimitedFrame(ByteArrayInputStream(AndroidTvV2Client.buildPairingSecret(secret)))!!
+        val body = ProtobufLite.getMessage(ProtobufLite.decode(payload), 40)!!
+        assertArrayEquals(secret, ProtobufLite.getBytes(body, 1))
+    }
+
+    @Test
+    fun remoteKeyInjectAndAppLink_roundTripProperly() {
+        val keyFrame = AndroidTvV2Client.buildRemoteKeyInject(TvKeyCode.VOLUME_UP.keyCode, AndroidTvV2Client.DIRECTION_SHORT)
+        val keyBody = ProtobufLite.getMessage(ProtobufLite.decode(ProtobufLite.readDelimitedFrame(ByteArrayInputStream(keyFrame))!!), 10)!!
+        assertEquals(24L, ProtobufLite.getVarint(keyBody, 1))
+        assertEquals(3L, ProtobufLite.getVarint(keyBody, 2))
+
+        val linkFrame = AndroidTvV2Client.buildRemoteAppLinkLaunch("https://www.netflix.com/title")
+        val linkBody = ProtobufLite.getMessage(ProtobufLite.decode(ProtobufLite.readDelimitedFrame(ByteArrayInputStream(linkFrame))!!), 90)!!
+        assertEquals("https://www.netflix.com/title", ProtobufLite.getString(linkBody, 1))
+        assertTrue(ProtobufLite.has(linkBody, 1))
+    }
+}

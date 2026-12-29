@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.lumio.tvremote.ui.theme.LumioAccent
 import com.lumio.tvremote.ui.theme.LumioBorder
 import com.lumio.tvremote.ui.theme.LumioGreen
 import com.lumio.tvremote.ui.theme.LumioRed
@@ -48,13 +49,19 @@ fun WifiConnectScreen(
     discoveryError: String?,
     pairingState: PairingState,
     lastProbe: TvEndpointProbe?,
+    controlConnected: Boolean,
+    pairedHost: String,
+    lastProtocolEvent: String?,
     feedback: String?,
     onStartDiscovery: () -> Unit,
     onStopDiscovery: () -> Unit,
     onProbeHost: (String) -> Unit,
+    onStartPairing: (String) -> Unit,
     onSubmitPin: (String) -> Unit,
+    onReconnectControl: () -> Unit,
+    onForgetPairing: () -> Unit,
 ) {
-    var manualIp by remember { mutableStateOf("") }
+    var manualIp by remember(pairedHost) { mutableStateOf(pairedHost) }
     var pinInput by remember { mutableStateOf("") }
 
     Column(
@@ -66,7 +73,7 @@ fun WifiConnectScreen(
     ) {
         Text("Wi-Fi Control (V2)", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
-            "Android TV Remote Protocol V2 uses mDNS (_androidtvremote2._tcp.), TLS pairing on port 6467, and control on port 6466.",
+            "Android TV Remote Protocol V2 uses mutual TLS + Protobuf: port 6467 (pairing) and port 6466 (remote control).",
             style = MaterialTheme.typography.bodySmall,
             color = LumioTextSecondary,
         )
@@ -150,7 +157,7 @@ fun WifiConnectScreen(
                 OutlinedTextField(
                     value = manualIp,
                     onValueChange = { manualIp = it },
-                    label = { Text("Lumio Vision 9 IP Address (e.g., 192.168.1.25)") },
+                    label = { Text("Lumio Vision 9 IP Address (e.g., 192.168.1.133)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -186,39 +193,86 @@ fun WifiConnectScreen(
             }
         }
 
-        // Pairing PIN Validation Card
+        // Real Secure Pairing Card
         Card(
             colors = CardDefaults.cardColors(containerColor = LumioSurface),
-            border = BorderStroke(1.dp, LumioBorder),
+            border = BorderStroke(1.dp, if (controlConnected) LumioGreen else LumioBorder),
             shape = RoundedCornerShape(16.dp),
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Secure Pairing (PIN Check)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Secure Pairing (V2 TLS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "State: ${pairingState::class.simpleName}",
-                    color = when (pairingState) {
-                        is PairingState.Paired -> LumioGreen
-                        is PairingState.Error -> LumioRed
-                        is PairingState.Idle -> LumioTextSecondary
+                    "State: ${pairingState::class.simpleName}" +
+                        if (controlConnected) " • Control CONNECTED (6466)" else "",
+                    color = when {
+                        controlConnected -> LumioGreen
+                        pairingState is PairingState.Paired -> LumioGreen
+                        pairingState is PairingState.Error -> LumioRed
+                        pairingState is PairingState.Idle -> LumioTextSecondary
                         else -> LumioYellow
                     },
                     style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
+
+                Button(
+                    onClick = { onStartPairing(manualIp.ifBlank { lastProbe?.host.orEmpty() }) },
+                    enabled = manualIp.isNotBlank() || !lastProbe?.host.isNullOrBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = LumioAccent),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        "Start Pairing (Show PIN on TV)",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                if (pairingState is PairingState.PinRequired) {
+                    Surface(
+                        color = LumioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, LumioYellow),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            pairingState.detail,
+                            modifier = Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = pinInput,
-                    onValueChange = { pinInput = it.take(6).uppercase() },
+                    onValueChange = { pinInput = it.filter { ch -> ch.isLetterOrDigit() }.take(6).uppercase() },
                     label = { Text("6-character Hex PIN from TV") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(
+                Button(
                     onClick = { onSubmitPin(pinInput) },
+                    enabled = pinInput.length == 6,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Validate PIN Format")
+                    Text("Verify PIN & Pair")
+                }
+
+                if (pairedHost.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onReconnectControl, modifier = Modifier.weight(1f)) {
+                            Text("Reconnect")
+                        }
+                        OutlinedButton(onClick = onForgetPairing, modifier = Modifier.weight(1f)) {
+                            Text("Unpair")
+                        }
+                    }
+                }
+
+                if (!lastProtocolEvent.isNullOrBlank()) {
+                    Text("Protocol: $lastProtocolEvent", style = MaterialTheme.typography.bodySmall, color = LumioGreen)
                 }
                 if (feedback != null) {
                     Text(feedback, style = MaterialTheme.typography.bodySmall, color = LumioTextSecondary)

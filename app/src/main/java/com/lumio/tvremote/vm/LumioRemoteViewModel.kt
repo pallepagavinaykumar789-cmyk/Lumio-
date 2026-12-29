@@ -78,9 +78,15 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val discoveryError: StateFlow<String?> = wifiController.discoveryManager.lastError
     val pairingState: StateFlow<PairingState> = wifiController.pairingState
     val lastProbe: StateFlow<TvEndpointProbe?> = wifiController.lastProbe
+    val controlConnected: StateFlow<Boolean> = wifiController.controlConnected
+    val pairedHost: StateFlow<String> = wifiController.pairedHost
+    val lastProtocolEvent: StateFlow<String?> = wifiController.lastProtocolEvent
 
     init {
         refreshHardwareAndNetwork()
+        if (wifiController.hasSavedPairing() && wifiController.isWifiConnected()) {
+            reconnectControl()
+        }
     }
 
     fun refreshHardwareAndNetwork() {
@@ -236,30 +242,122 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val mode = selectedMode.value
+        val isWifiConnected = controlConnected.value
+
+        if (mode == ConnectionMode.WIFI && isWifiConnected) {
+            when (action) {
+                RemoteAction.SHORTCUT_NETFLIX -> launchWifiAppLink("https://www.netflix.com/title", "Netflix")
+                RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
+                RemoteAction.SHORTCUT_TLDR -> {
+                    val pkg = _tldrPackageName.value.trim()
+                    if (pkg.isEmpty()) {
+                        _remoteFeedback.value = "TLDR package name is not configured. Tap the edit icon on TLDR to set it."
+                    } else {
+                        val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
+                        launchWifiAppLink(link, "TLDR ($pkg)")
+                    }
+                }
+                RemoteAction.VOICE_SEARCH -> {
+                    sendWifiKey(action, com.lumio.tvremote.wifi.TvKeyCode.SEARCH)
+                }
+                else -> {
+                    val key = mapActionToTvKey(action)
+                    if (key != null) {
+                        sendWifiKey(action, key)
+                    } else {
+                        _remoteFeedback.value = "${action.label} has no mapped Android TV key code."
+                    }
+                }
+            }
+            return
+        }
+
         val message = when (action) {
             RemoteAction.SHORTCUT_NETFLIX ->
-                "Netflix launch requires a verified Wi-Fi Android TV V2 pairing session (target package: com.netflix.ninja). Not launched yet."
+                "Netflix launch requires a paired Wi-Fi V2 connection. Open Wi-Fi tab → Start Pairing."
             RemoteAction.SHORTCUT_YOUTUBE ->
-                "YouTube launch requires a verified Wi-Fi Android TV V2 pairing session (target package: com.google.android.youtube.tv). Not launched yet."
+                "YouTube launch requires a paired Wi-Fi V2 connection. Open Wi-Fi tab → Start Pairing."
             RemoteAction.SHORTCUT_TLDR -> {
                 val pkg = _tldrPackageName.value.trim()
                 if (pkg.isEmpty()) {
-                    "TLDR package name is not configured. Tap the edit/gear icon on TLDR to enter the verified Lumio Vision 9 package name — never invented."
+                    "TLDR package name is not configured. Tap the edit icon on TLDR to enter the verified Lumio Vision 9 package name."
                 } else {
-                    "TLDR configured ($pkg). Launch requires a verified Wi-Fi Android TV V2 pairing session. Not launched yet."
+                    "TLDR configured ($pkg). Pair via Wi-Fi tab to launch."
                 }
             }
             RemoteAction.VOICE_SEARCH ->
-                "Voice Search requires verified Android TV V2 voice/mic protocol support and an active paired Wi-Fi session. Cannot transmit voice until paired."
+                "Voice Search requires an active paired Wi-Fi V2 session. Open Wi-Fi tab → Start Pairing."
             else -> when (mode) {
                 ConnectionMode.INFRARED ->
-                    "${action.label} blocked: no verified Lumio Vision 9 IR code is loaded yet. Use IR Lab to test documented codes first."
+                    "${action.label} blocked: no verified Lumio Vision 9 IR code is loaded yet. Switch to Wi-Fi mode or test documented codes in IR Lab."
                 ConnectionMode.WIFI ->
-                    "${action.label} blocked: Lumio Vision 9 Wi-Fi V2 TLS pairing session is not yet verified. Open Wi-Fi tab to discover & probe TV IP."
+                    "${action.label} blocked: Lumio Vision 9 Wi-Fi V2 is not paired/connected yet. Open Wi-Fi tab → Start Pairing."
             }
         }
         _remoteFeedback.value = message
         healthMonitor.addLog(DiagnosticSeverity.WARN, mode.label, message, "Prevented fake success")
+    }
+
+    private fun sendWifiKey(action: RemoteAction, keyCode: com.lumio.tvremote.wifi.TvKeyCode) {
+        viewModelScope.launch {
+            val result = wifiController.sendKey(keyCode)
+            result.onSuccess {
+                _remoteFeedback.value = "Sent ${action.label} (KEYCODE ${keyCode.keyCode}) over Wi-Fi V2."
+                healthMonitor.recordSuccessfulCommand("Wi-Fi: ${action.label}")
+            }.onFailure { err ->
+                val msg = "Failed to send ${action.label}: ${err.message ?: "Unknown error"}"
+                _remoteFeedback.value = msg
+                healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+            }
+        }
+    }
+
+    private fun launchWifiAppLink(link: String, label: String) {
+        viewModelScope.launch {
+            val result = wifiController.launchAppLink(link)
+            result.onSuccess {
+                _remoteFeedback.value = "Sent launch request for $label over Wi-Fi V2."
+                healthMonitor.recordSuccessfulCommand("App Link: $label")
+            }.onFailure { err ->
+                val msg = "Failed to launch $label: ${err.message ?: "Unknown error"}"
+                _remoteFeedback.value = msg
+                healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+            }
+        }
+    }
+
+    private fun mapActionToTvKey(action: RemoteAction): com.lumio.tvremote.wifi.TvKeyCode? = when (action) {
+        RemoteAction.POWER -> com.lumio.tvremote.wifi.TvKeyCode.POWER
+        RemoteAction.UP -> com.lumio.tvremote.wifi.TvKeyCode.DPAD_UP
+        RemoteAction.DOWN -> com.lumio.tvremote.wifi.TvKeyCode.DPAD_DOWN
+        RemoteAction.LEFT -> com.lumio.tvremote.wifi.TvKeyCode.DPAD_LEFT
+        RemoteAction.RIGHT -> com.lumio.tvremote.wifi.TvKeyCode.DPAD_RIGHT
+        RemoteAction.OK -> com.lumio.tvremote.wifi.TvKeyCode.DPAD_CENTER
+        RemoteAction.BACK -> com.lumio.tvremote.wifi.TvKeyCode.BACK
+        RemoteAction.HOME -> com.lumio.tvremote.wifi.TvKeyCode.HOME
+        RemoteAction.SETTINGS -> com.lumio.tvremote.wifi.TvKeyCode.SETTINGS
+        RemoteAction.MENU -> com.lumio.tvremote.wifi.TvKeyCode.MENU
+        RemoteAction.VOLUME_UP -> com.lumio.tvremote.wifi.TvKeyCode.VOLUME_UP
+        RemoteAction.VOLUME_DOWN -> com.lumio.tvremote.wifi.TvKeyCode.VOLUME_DOWN
+        RemoteAction.MUTE -> com.lumio.tvremote.wifi.TvKeyCode.VOLUME_MUTE
+        RemoteAction.CHANNEL_UP -> com.lumio.tvremote.wifi.TvKeyCode.CHANNEL_UP
+        RemoteAction.CHANNEL_DOWN -> com.lumio.tvremote.wifi.TvKeyCode.CHANNEL_DOWN
+        RemoteAction.INPUT -> com.lumio.tvremote.wifi.TvKeyCode.TV_INPUT
+        RemoteAction.PLAY_PAUSE -> com.lumio.tvremote.wifi.TvKeyCode.MEDIA_PLAY_PAUSE
+        RemoteAction.STOP -> com.lumio.tvremote.wifi.TvKeyCode.MEDIA_STOP
+        RemoteAction.REWIND -> com.lumio.tvremote.wifi.TvKeyCode.MEDIA_REWIND
+        RemoteAction.FAST_FORWARD -> com.lumio.tvremote.wifi.TvKeyCode.MEDIA_FAST_FORWARD
+        RemoteAction.DIGIT_0 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_0
+        RemoteAction.DIGIT_1 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_1
+        RemoteAction.DIGIT_2 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_2
+        RemoteAction.DIGIT_3 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_3
+        RemoteAction.DIGIT_4 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_4
+        RemoteAction.DIGIT_5 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_5
+        RemoteAction.DIGIT_6 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_6
+        RemoteAction.DIGIT_7 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_7
+        RemoteAction.DIGIT_8 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_8
+        RemoteAction.DIGIT_9 -> com.lumio.tvremote.wifi.TvKeyCode.KEY_9
+        else -> null
     }
 
     fun saveTldrPackage(packageName: String) {
@@ -342,9 +440,77 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun startPairing(host: String) {
+        if (!wifiController.isWifiConnected()) {
+            _wifiFeedback.value = "Phone is not on Wi-Fi. Connect OnePlus 12 and Lumio Vision 9 to the same network."
+            return
+        }
+        viewModelScope.launch {
+            _wifiFeedback.value = "Opening mutual TLS pairing session to $host:6467..."
+            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Starting TLS pairing on $host:6467")
+            val result = wifiController.startPairing(host)
+            result.onSuccess { started ->
+                _wifiFeedback.value =
+                    "Pairing PIN should now appear on ${started.serverName}. Enter the 6-character code shown on your TV."
+                healthMonitor.addLog(
+                    DiagnosticSeverity.INFO,
+                    "Wi-Fi Pairing",
+                    "Pairing configuration accepted by ${started.host}",
+                    "Waiting for user to enter 6-char hex PIN from TV screen",
+                )
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to start pairing."
+                _wifiFeedback.value = msg
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.RED, "Pairing start failed")
+                healthMonitor.recordCommandFailure("Wi-Fi Pairing", msg)
+            }
+        }
+    }
+
     fun submitPairingPin(pin: String) {
-        val result = wifiController.submitPairingPin(pin)
-        _wifiFeedback.value = result.exceptionOrNull()?.message ?: "PIN check completed."
+        viewModelScope.launch {
+            _wifiFeedback.value = "Verifying pairing PIN via SHA-256 secret exchange..."
+            val result = wifiController.submitPairingPin(pin)
+            result.onSuccess {
+                _wifiFeedback.value = "Paired successfully! Control channel connecting on port 6466..."
+                connectionManager.selectMode(ConnectionMode.WIFI)
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Paired with ${pairedHost.value}")
+                healthMonitor.addLog(
+                    DiagnosticSeverity.INFO,
+                    "Wi-Fi Pairing",
+                    "PIN verified and TV certificate pinned",
+                    "Opened control channel on port 6466; switched mode to Wi-Fi V2",
+                )
+            }.onFailure { err ->
+                val msg = err.message ?: "PIN verification failed."
+                _wifiFeedback.value = msg
+                healthMonitor.recordCommandFailure("Wi-Fi Pairing", msg)
+            }
+        }
+    }
+
+    fun reconnectControl() {
+        val host = pairedHost.value
+        if (host.isBlank()) return
+        viewModelScope.launch {
+            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting to $host:6466...")
+            val result = wifiController.connectControl(host)
+            result.onSuccess {
+                _wifiFeedback.value = "Connected to $host:6466 — Wi-Fi remote commands active."
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to $host:6466")
+            }.onFailure { err ->
+                val msg = err.message ?: "Control reconnect failed."
+                _wifiFeedback.value = msg
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.RED, "Control connect failed")
+                healthMonitor.recordCommandFailure("Wi-Fi Control", msg)
+            }
+        }
+    }
+
+    fun forgetPairing() {
+        wifiController.forgetPairing()
+        _wifiFeedback.value = "Saved pairing cleared. Tap Start Pairing to pair again."
+        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Unpaired")
     }
 
     fun updateTestCase(id: Int, status: TestResultStatus) {
