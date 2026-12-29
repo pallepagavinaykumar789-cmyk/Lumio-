@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-wifi-v2-pairing"
+        versionCode = 3
+        versionName = "0.3.0-wifi-only-autoreconnect"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -53,7 +53,6 @@ android {
 
 dependencies {
     implementation(project(":core-recovery"))
-    implementation(project(":ir-diagnostics"))
     implementation(project(":wifi-remote"))
 
     val composeBom = platform("androidx.compose:compose-bom:2024.10.00")

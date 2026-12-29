@@ -2,6 +2,7 @@ package com.lumio.tvremote.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,15 +21,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
@@ -36,14 +38,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,23 +64,27 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.lumio.tvremote.core.ConnectionMode
 import com.lumio.tvremote.core.RemoteAction
 import com.lumio.tvremote.ui.theme.LumioAccent
 import com.lumio.tvremote.ui.theme.LumioBorder
+import com.lumio.tvremote.ui.theme.LumioGreen
+import com.lumio.tvremote.ui.theme.LumioGrey
 import com.lumio.tvremote.ui.theme.LumioRed
 import com.lumio.tvremote.ui.theme.LumioSurface
 import com.lumio.tvremote.ui.theme.LumioSurfaceElevated
 import com.lumio.tvremote.ui.theme.LumioTextSecondary
+import com.lumio.tvremote.ui.theme.LumioYellow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RemoteScreen(
-    selectedMode: ConnectionMode,
+    controlConnected: Boolean,
+    isReconnecting: Boolean,
+    pairedHost: String,
     feedback: String,
     tldrPackageName: String,
     isVoiceListening: Boolean,
-    onSelectMode: (ConnectionMode) -> Unit,
+    onRetryConnect: () -> Unit,
     onAction: (RemoteAction) -> Unit,
     onSaveTldrPackage: (String) -> Unit,
     onRequestVoiceSearch: () -> Unit,
@@ -95,6 +99,19 @@ fun RemoteScreen(
         onAction(action)
     }
 
+    val statusColor = when {
+        controlConnected -> LumioGreen
+        isReconnecting -> LumioYellow
+        pairedHost.isNotBlank() -> LumioRed
+        else -> LumioGrey
+    }
+    val statusText = when {
+        controlConnected -> "Connected • $pairedHost"
+        isReconnecting -> "Reconnecting…"
+        pairedHost.isNotBlank() -> "Disconnected — tap to retry"
+        else -> "Not paired yet"
+    }
+
     if (showTldrDialog) {
         AlertDialog(
             onDismissRequest = { showTldrDialog = false },
@@ -102,7 +119,7 @@ fun RemoteScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Enter the exact Android TV package name installed on your Lumio Vision 9. Leave blank if unknown — never guessed.",
+                        "Enter the exact Android TV package name installed on your Lumio Vision 9. Leave blank if unknown.",
                         style = MaterialTheme.typography.bodySmall,
                         color = LumioTextSecondary,
                     )
@@ -144,7 +161,7 @@ fun RemoteScreen(
             Column {
                 Text("Lumio Vision 9", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    "Mode: ${selectedMode.label}",
+                    "Wi-Fi Remote",
                     style = MaterialTheme.typography.bodySmall,
                     color = LumioTextSecondary,
                 )
@@ -167,31 +184,40 @@ fun RemoteScreen(
             }
         }
 
-        // Connection Mode Selector (never auto-sends on both)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ConnectionMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = selectedMode == mode,
-                    onClick = { onSelectMode(mode) },
-                    label = { Text(mode.label) },
+        // Live Wi-Fi Connection Status Pill (tapping retries quietly without opening pairing screen)
+        Surface(
+            onClick = { if (!controlConnected && pairedHost.isNotBlank()) onRetryConnect() },
+            color = LumioSurface,
+            border = BorderStroke(1.dp, statusColor),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .background(statusColor, CircleShape),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = statusColor,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }
 
-        // Feedback Banner
-        Surface(
-            color = LumioSurface,
-            border = BorderStroke(1.dp, LumioBorder),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                feedback,
-                modifier = Modifier.padding(10.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = LumioTextSecondary,
-            )
-        }
+        // Subtle command/status feedback line
+        Text(
+            feedback,
+            style = MaterialTheme.typography.bodySmall,
+            color = LumioTextSecondary,
+        )
 
         // Rounded D-Pad Circle
         Surface(
@@ -217,13 +243,13 @@ fun RemoteScreen(
                     onClick = { send(RemoteAction.LEFT) },
                     modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(56.dp),
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "Left", modifier = Modifier.size(34.dp))
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Left", modifier = Modifier.size(34.dp))
                 }
                 IconButton(
                     onClick = { send(RemoteAction.RIGHT) },
                     modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).size(56.dp),
                 ) {
-                    Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = "Right", modifier = Modifier.size(34.dp))
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Right", modifier = Modifier.size(34.dp))
                 }
                 Surface(
                     onClick = { send(RemoteAction.OK) },
@@ -246,7 +272,7 @@ fun RemoteScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             FilledTonalButton(onClick = { send(RemoteAction.BACK) }) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = null)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
                 Spacer(Modifier.width(4.dp))
                 Text("Back")
             }
@@ -281,7 +307,7 @@ fun RemoteScreen(
                     modifier = Modifier.size(62.dp),
                     shape = CircleShape,
                 ) {
-                    Icon(Icons.Rounded.VolumeOff, contentDescription = "Mute")
+                    Icon(Icons.AutoMirrored.Rounded.VolumeOff, contentDescription = "Mute")
                 }
                 OutlinedButton(onClick = { showKeypad = !showKeypad }) {
                     Icon(Icons.Rounded.Dialpad, contentDescription = null)

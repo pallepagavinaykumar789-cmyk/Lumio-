@@ -9,14 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.SettingsInputAntenna
 import androidx.compose.material.icons.rounded.SettingsRemote
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
@@ -24,6 +22,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,9 +30,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lumio.tvremote.ui.HealthMonitorScreen
-import com.lumio.tvremote.ui.IrDiagnosticsScreen
 import com.lumio.tvremote.ui.RemoteScreen
 import com.lumio.tvremote.ui.TestModeScreen
 import com.lumio.tvremote.ui.WifiConnectScreen
@@ -43,7 +45,6 @@ import com.lumio.tvremote.ui.theme.LumioTheme
 import com.lumio.tvremote.vm.LumioRemoteViewModel
 
 enum class AppTab(val label: String, val icon: ImageVector) {
-    IR_LAB("IR Lab", Icons.Rounded.SettingsInputAntenna),
     REMOTE("Remote", Icons.Rounded.SettingsRemote),
     WIFI("Wi-Fi", Icons.Rounded.Wifi),
     HEALTH("Health", Icons.Rounded.HealthAndSafety),
@@ -57,7 +58,26 @@ class MainActivity : ComponentActivity() {
         setContent {
             LumioTheme {
                 val vm: LumioRemoteViewModel = viewModel()
-                var currentTab by rememberSaveable { mutableStateOf(AppTab.IR_LAB) }
+
+                // Launch directly onto Remote buttons whenever pairing is already saved;
+                // only open Wi-Fi setup screen on first-time unpaired launch.
+                var currentTab by rememberSaveable {
+                    mutableStateOf(if (vm.hasSavedPairing()) AppTab.REMOTE else AppTab.WIFI)
+                }
+
+                // Auto-reconnect quietly on screen unlock / foreground resume (no re-pairing, no spam).
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> vm.onAppResumed()
+                            Lifecycle.Event.ON_PAUSE -> vm.onAppPaused()
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
 
                 val micPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
@@ -65,13 +85,10 @@ class MainActivity : ComponentActivity() {
                     vm.onVoicePermissionResult(granted)
                 }
 
-                val irReport by vm.irReport.collectAsState()
-                val irLogs by vm.irLogs.collectAsState()
-                val irStatusBanner by vm.irStatusBanner.collectAsState()
-                val selectedMode by vm.selectedMode.collectAsState()
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
+                val isReconnecting by vm.isReconnecting.collectAsState()
                 val discoveredTvs by vm.discoveredTvs.collectAsState()
                 val isDiscovering by vm.isDiscovering.collectAsState()
                 val discoveryError by vm.discoveryError.collectAsState()
@@ -106,30 +123,14 @@ class MainActivity : ComponentActivity() {
                             .padding(padding),
                     ) {
                         when (currentTab) {
-                            AppTab.IR_LAB -> IrDiagnosticsScreen(
-                                report = irReport,
-                                logs = irLogs,
-                                statusBanner = irStatusBanner,
-                                onRefreshHardware = { vm.refreshHardwareAndNetwork() },
-                                onTransmitCustom = { label, format, freq, pattern ->
-                                    vm.transmitCustomIr(label, format, freq, pattern)
-                                },
-                                onMarkTvResponse = { id, status -> vm.markIrTvResponse(id, status) },
-                                onClearLogs = { vm.clearIrLogs() },
-                                onCopyReport = {
-                                    vm.copyTextToClipboard("Lumio IR Report", vm.buildFullIrReport())
-                                    Toast.makeText(this@MainActivity, "IR diagnostic report copied", Toast.LENGTH_SHORT).show()
-                                },
-                                onShareReport = {
-                                    vm.shareText("Lumio Vision 9 IR Diagnostic Report", vm.buildFullIrReport())
-                                },
-                            )
                             AppTab.REMOTE -> RemoteScreen(
-                                selectedMode = selectedMode,
+                                controlConnected = controlConnected,
+                                isReconnecting = isReconnecting,
+                                pairedHost = pairedHost,
                                 feedback = remoteFeedback,
                                 tldrPackageName = tldrPackageName,
                                 isVoiceListening = isVoiceListening,
-                                onSelectMode = { vm.selectConnectionMode(it) },
+                                onRetryConnect = { vm.reconnectControl() },
                                 onAction = { vm.handleRemoteAction(it) },
                                 onSaveTldrPackage = { vm.saveTldrPackage(it) },
                                 onRequestVoiceSearch = {
@@ -158,14 +159,19 @@ class MainActivity : ComponentActivity() {
                                 onStopDiscovery = { vm.stopWifiDiscovery() },
                                 onProbeHost = { vm.probeTvHost(it) },
                                 onStartPairing = { vm.startPairing(it) },
-                                onSubmitPin = { vm.submitPairingPin(it) },
+                                onSubmitPin = { pin ->
+                                    vm.submitPairingPin(pin) {
+                                        // Automatically show remote buttons once pairing succeeds!
+                                        currentTab = AppTab.REMOTE
+                                    }
+                                },
                                 onReconnectControl = { vm.reconnectControl() },
                                 onForgetPairing = { vm.forgetPairing() },
                             )
                             AppTab.HEALTH -> HealthMonitorScreen(
                                 snapshot = healthSnapshot,
                                 logs = healthLogs,
-                                onRefresh = { vm.refreshHardwareAndNetwork() },
+                                onRefresh = { vm.refreshNetworkStatus() },
                             )
                             AppTab.TESTS -> TestModeScreen(
                                 testCases = testCases,

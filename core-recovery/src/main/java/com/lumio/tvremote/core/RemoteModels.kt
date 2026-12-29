@@ -1,15 +1,14 @@
 package com.lumio.tvremote.core
 
 enum class ConnectionMode(val label: String) {
-    INFRARED("IR Blaster"),
     WIFI("Wi-Fi (V2)"),
 }
 
 enum class HealthIndicator(val label: String) {
     GREEN("Working"),
-    YELLOW("Recovering"),
+    YELLOW("Reconnecting"),
     RED("Error"),
-    GREY("Not Available"),
+    GREY("Not Paired"),
 }
 
 enum class RemoteAction(
@@ -72,9 +71,7 @@ data class HealthSnapshot(
     val wifiStatus: HealthIndicator = HealthIndicator.GREY,
     val wifiDetail: String = "Not checked",
     val tvConnectionStatus: HealthIndicator = HealthIndicator.GREY,
-    val tvDetail: String = "Not connected",
-    val irStatus: HealthIndicator = HealthIndicator.GREY,
-    val irDetail: String = "Not inspected",
+    val tvDetail: String = "Not paired",
     val commandResponseStatus: HealthIndicator = HealthIndicator.GREY,
     val memoryUsedMb: Double = 0.0,
     val memoryMaxMb: Double = 0.0,

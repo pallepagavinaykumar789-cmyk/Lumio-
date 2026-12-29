@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Tracks real runtime health metrics, error counts, recovery attempts, and diagnostic logs.
- * Never fabricates green/healthy status.
  */
 class HealthMonitor {
 
@@ -26,11 +25,6 @@ class HealthMonitor {
         val usedMb = usedBytes / (1024.0 * 1024.0)
         val maxMb = runtime.maxMemory() / (1024.0 * 1024.0)
         _snapshot.update { it.copy(memoryUsedMb = usedMb, memoryMaxMb = maxMb) }
-    }
-
-    fun updateIrHealth(status: HealthIndicator, detail: String) {
-        _snapshot.update { it.copy(irStatus = status, irDetail = detail) }
-        refreshMemoryMetrics()
     }
 
     fun updateWifiHealth(status: HealthIndicator, detail: String) {
@@ -61,7 +55,7 @@ class HealthMonitor {
                 errorCount = it.errorCount + 1,
             )
         }
-        addLog(DiagnosticSeverity.ERROR, component, reason, "Reported to user; manual retry available")
+        addLog(DiagnosticSeverity.ERROR, component, reason, "Logged safely; no crash")
     }
 
     fun recordRecoveryAttempt() {

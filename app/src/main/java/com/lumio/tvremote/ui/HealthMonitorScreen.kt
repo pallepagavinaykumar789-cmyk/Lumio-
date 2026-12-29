@@ -75,7 +75,6 @@ fun HealthMonitorScreen(
             ) {
                 HealthStatusRow("Wi-Fi Connection", snapshot.wifiStatus, snapshot.wifiDetail)
                 HealthStatusRow("TV Connection", snapshot.tvConnectionStatus, snapshot.tvDetail)
-                HealthStatusRow("IR Hardware", snapshot.irStatus, snapshot.irDetail)
                 HealthStatusRow(
                     "Command Response",
                     snapshot.commandResponseStatus,

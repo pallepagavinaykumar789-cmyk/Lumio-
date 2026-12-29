@@ -9,8 +9,10 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Coordinates Wi-Fi availability checks, mDNS discovery, port probing,
- * real Android TV Remote Protocol V2 pairing (6467), credential pinning,
+ * Android TV Remote Protocol V2 pairing (6467), credential pinning,
  * and persistent control socket (6466).
+ *
+ * Pairing credentials are NEVER erased on transient socket/network disconnects.
  */
 class WifiRemoteController(context: Context) {
 
@@ -24,16 +26,18 @@ class WifiRemoteController(context: Context) {
     private val identity by lazy { SelfSignedCertHelper.loadOrCreateIdentity(appContext) }
     private val v2Client by lazy { AndroidTvV2Client(identity) }
 
-    private val _pairingState = MutableStateFlow<PairingState>(PairingState.Idle)
+    private val _pairingState = MutableStateFlow<PairingState>(
+        if (hasSavedPairing()) PairingState.Paired(getSavedPairedHost()) else PairingState.Idle,
+    )
     val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
 
     private val _lastProbe = MutableStateFlow<TvEndpointProbe?>(null)
     val lastProbe: StateFlow<TvEndpointProbe?> = _lastProbe.asStateFlow()
 
-    private val _targetHost = MutableStateFlow(prefs.getString(KEY_PAIRED_HOST, "").orEmpty())
+    private val _targetHost = MutableStateFlow(getSavedPairedHost())
     val targetHost: StateFlow<String> = _targetHost.asStateFlow()
 
-    private val _pairedHost = MutableStateFlow(prefs.getString(KEY_PAIRED_HOST, "").orEmpty())
+    private val _pairedHost = MutableStateFlow(getSavedPairedHost())
     val pairedHost: StateFlow<String> = _pairedHost.asStateFlow()
 
     private val _controlConnected = MutableStateFlow(false)
@@ -42,6 +46,12 @@ class WifiRemoteController(context: Context) {
     private val _lastProtocolEvent = MutableStateFlow<String?>(null)
     val lastProtocolEvent: StateFlow<String?> = _lastProtocolEvent.asStateFlow()
 
+    private var onUnexpectedDisconnect: ((reason: String) -> Unit)? = null
+
+    fun setDisconnectListener(listener: (reason: String) -> Unit) {
+        onUnexpectedDisconnect = listener
+    }
+
     fun isWifiConnected(): Boolean {
         val cm = connectivityManager ?: return false
         val activeNetwork = cm.activeNetwork ?: return false
@@ -49,8 +59,10 @@ class WifiRemoteController(context: Context) {
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
     }
 
+    fun getSavedPairedHost(): String = prefs.getString(KEY_PAIRED_HOST, "").orEmpty()
+
     fun hasSavedPairing(): Boolean =
-        prefs.getString(KEY_PAIRED_HOST, "").orEmpty().isNotBlank() &&
+        getSavedPairedHost().isNotBlank() &&
             prefs.getString(KEY_SERVER_CERT_SHA256, "").orEmpty().isNotBlank()
 
     suspend fun probeAndSelectHost(host: String): TvEndpointProbe {
@@ -102,8 +114,8 @@ class WifiRemoteController(context: Context) {
     }
 
     /**
-     * Verifies the 6-character hex PIN against the TV via SHA-256 secret exchange,
-     * saves the pinned TV certificate fingerprint, and connects to control port 6466.
+     * Verifies the 6-character hex PIN via SHA-256 secret exchange,
+     * saves the pinned TV certificate fingerprint permanently, and connects to control port 6466.
      */
     suspend fun submitPairingPin(pin: String): Result<String> {
         val host = _targetHost.value
@@ -130,6 +142,7 @@ class WifiRemoteController(context: Context) {
 
     /**
      * Opens the persistent mutual-TLS control channel on port 6466 using the saved pinned TV cert.
+     * Preserves PairingState.Paired so transient disconnects never spam the pairing screen.
      */
     suspend fun connectControl(host: String = _pairedHost.value): Result<Unit> {
         val clean = host.trim()
@@ -149,6 +162,11 @@ class WifiRemoteController(context: Context) {
                 onDisconnected = { reason ->
                     _controlConnected.value = false
                     _lastProtocolEvent.value = "Disconnected: $reason"
+                    // Keep saved pairing status intact — never revert to Idle/Pairing screen!
+                    if (hasSavedPairing()) {
+                        _pairingState.value = PairingState.Paired(getSavedPairedHost())
+                    }
+                    onUnexpectedDisconnect?.invoke(reason)
                 },
                 onEvent = { msg ->
                     _lastProtocolEvent.value = msg

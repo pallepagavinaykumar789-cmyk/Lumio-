@@ -28,5 +28,4 @@ dependencyResolutionManagement {
 rootProject.name = "LumioTvRemote"
 include(":app")
 include(":core-recovery")
-include(":ir-diagnostics")
 include(":wifi-remote")
