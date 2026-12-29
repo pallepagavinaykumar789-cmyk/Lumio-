@@ -4,6 +4,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val stableDebugKeystorePath: String? = System.getenv("LUMIO_DEBUG_KEYSTORE_PATH")
+val stableDebugStorePassword: String? = System.getenv("LUMIO_DEBUG_STORE_PASSWORD")
+val stableDebugKeyAlias: String? = System.getenv("LUMIO_DEBUG_KEY_ALIAS")
+val stableDebugKeyPassword: String? = System.getenv("LUMIO_DEBUG_KEY_PASSWORD")
+val hasStableDebugSigning =
+    !stableDebugKeystorePath.isNullOrBlank() &&
+        file(stableDebugKeystorePath).exists() &&
+        !stableDebugStorePassword.isNullOrBlank() &&
+        !stableDebugKeyAlias.isNullOrBlank() &&
+        !stableDebugKeyPassword.isNullOrBlank()
+
 android {
     namespace = "com.lumio.tvremote"
     compileSdk = 35
@@ -12,11 +23,24 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.7.0-lumio-minimal-dark"
+        versionCode = 9
+        versionName = "0.7.1-stable-signing"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasStableDebugSigning) {
+            create("stableDebug") {
+                storeFile = file(stableDebugKeystorePath!!)
+                storePassword = stableDebugStorePassword
+                keyAlias = stableDebugKeyAlias
+                keyPassword = stableDebugKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
         }
     }
 
@@ -31,6 +55,9 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            if (hasStableDebugSigning) {
+                signingConfig = signingConfigs.getByName("stableDebug")
+            }
         }
     }
 

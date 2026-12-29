@@ -25,11 +25,47 @@ jobs:
         with:
           gradle-version: "8.8"
 
+      - name: Prepare stable debug keystore (from GitHub Secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.LUMIO_DEBUG_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.LUMIO_DEBUG_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LUMIO_DEBUG_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.LUMIO_DEBUG_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/lumio-debug.jks"
+            echo "LUMIO_DEBUG_KEYSTORE_PATH=$RUNNER_TEMP/lumio-debug.jks" >> "$GITHUB_ENV"
+            echo "LUMIO_DEBUG_STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+            echo "LUMIO_DEBUG_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "LUMIO_DEBUG_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "Using stable debug signing keystore from GitHub Secrets."
+          else
+            echo "::warning::Stable debug keystore secrets not configured; Gradle will fall back to ephemeral runner debug.keystore."
+          fi
+
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Assemble debug APK
         run: gradle :app:assembleDebug --stacktrace
+
+      - name: Verify APK signature, package, version, SDK and ABIs
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK" || { echo "ERROR: APK not found at $APK"; exit 1; }
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          echo "=== FILE SIZE & SHA-256 ==="
+          ls -lh "$APK"
+          sha256sum "$APK"
+          echo "=== PACKAGE / VERSION / SDK ==="
+          BADGING=$("$BUILD_TOOLS/aapt" dump badging "$APK")
+          echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|native-code:)"
+          echo "$BADGING" | grep -q "name='com.lumio.tvremote.debug'" || { echo "ERROR: Unexpected package name!"; exit 1; }
+          echo "=== SIGNATURE VERIFICATION ==="
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          echo "=== PACKAGED ABIs ==="
+          unzip -l "$APK" | grep "lib/" || echo "No native libraries (universal APK)"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
@@ -37,3 +73,7 @@ jobs:
           name: lumio-tv-remote-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lumio-debug.jks"
