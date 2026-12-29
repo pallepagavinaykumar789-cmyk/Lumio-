@@ -85,6 +85,8 @@ object IpAddressValidator {
         if (trimmed.isEmpty() || trimmed.contains(" ")) return false
         val ipv4Regex = Regex("^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)$")
         if (ipv4Regex.matches(trimmed)) return true
+        // Reject dotted numeric strings (e.g. "999.999.1.1") that are malformed IPv4 addresses.
+        if (Regex("^[0-9.]+$").matches(trimmed)) return false
         val hostnameRegex = Regex("^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$")
         return hostnameRegex.matches(trimmed)
     }
