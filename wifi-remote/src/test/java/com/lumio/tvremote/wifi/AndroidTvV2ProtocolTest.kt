@@ -58,4 +58,21 @@ class AndroidTvV2ProtocolTest {
         assertEquals("https://www.netflix.com/title", ProtobufLite.getString(linkBody, 1))
         assertTrue(ProtobufLite.has(linkBody, 1))
     }
+
+    @Test
+    fun remoteImeBatchEdit_encodesTextAndCounters() {
+        val frame = AndroidTvV2Client.buildRemoteImeBatchEdit(
+            imeCounter = 7L,
+            fieldCounter = 3L,
+            text = "inception",
+        )
+        val root = ProtobufLite.decode(ProtobufLite.readDelimitedFrame(ByteArrayInputStream(frame))!!)
+        val body = ProtobufLite.getMessage(root, 21)!!
+        assertEquals(7L, ProtobufLite.getVarint(body, 1))
+        assertEquals(3L, ProtobufLite.getVarint(body, 2))
+        val edit = ProtobufLite.getMessage(body, 3)!!
+        assertEquals(1L, ProtobufLite.getVarint(edit, 1))
+        val imeObj = ProtobufLite.getMessage(edit, 2)!!
+        assertEquals("inception", ProtobufLite.getString(imeObj, 3))
+    }
 }

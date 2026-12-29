@@ -10,9 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Coordinates Wi-Fi availability checks, mDNS discovery, port probing,
  * Android TV Remote Protocol V2 pairing (6467), credential pinning,
- * and persistent control socket (6466).
- *
- * Pairing credentials are NEVER erased on transient socket/network disconnects.
+ * persistent control socket (6466), live TV telemetry, and IME text entry.
  */
 class WifiRemoteController(context: Context) {
 
@@ -40,16 +38,33 @@ class WifiRemoteController(context: Context) {
     private val _pairedHost = MutableStateFlow(getSavedPairedHost())
     val pairedHost: StateFlow<String> = _pairedHost.asStateFlow()
 
+    private val _pairedName = MutableStateFlow(prefs.getString(KEY_PAIRED_NAME, "Lumio Vision 9").orEmpty())
+    val pairedName: StateFlow<String> = _pairedName.asStateFlow()
+
     private val _controlConnected = MutableStateFlow(false)
     val controlConnected: StateFlow<Boolean> = _controlConnected.asStateFlow()
 
     private val _lastProtocolEvent = MutableStateFlow<String?>(null)
     val lastProtocolEvent: StateFlow<String?> = _lastProtocolEvent.asStateFlow()
 
+    private val _currentAppPackage = MutableStateFlow<String?>(null)
+    val currentAppPackage: StateFlow<String?> = _currentAppPackage.asStateFlow()
+
+    private val _volumeState = MutableStateFlow<AndroidTvV2Client.VolumeState?>(null)
+    val volumeState: StateFlow<AndroidTvV2Client.VolumeState?> = _volumeState.asStateFlow()
+
+    private val _imeState = MutableStateFlow(AndroidTvV2Client.ImeState(focused = false))
+    val imeState: StateFlow<AndroidTvV2Client.ImeState> = _imeState.asStateFlow()
+
     private var onUnexpectedDisconnect: ((reason: String) -> Unit)? = null
+    private var onRemoteError: ((detail: String) -> Unit)? = null
 
     fun setDisconnectListener(listener: (reason: String) -> Unit) {
         onUnexpectedDisconnect = listener
+    }
+
+    fun setRemoteErrorListener(listener: (detail: String) -> Unit) {
+        onRemoteError = listener
     }
 
     fun isWifiConnected(): Boolean {
@@ -85,9 +100,6 @@ class WifiRemoteController(context: Context) {
         return probe
     }
 
-    /**
-     * Initiates real TLS pairing on port 6467 so the Lumio Vision 9 displays its 6-character hex PIN.
-     */
     suspend fun startPairing(host: String = _targetHost.value): Result<AndroidTvV2Client.PairingStartResult> {
         val clean = host.trim()
         if (clean.isBlank()) {
@@ -100,6 +112,8 @@ class WifiRemoteController(context: Context) {
 
         val result = v2Client.startPairing(clean)
         result.onSuccess { started ->
+            prefs.edit().putString(KEY_PAIRED_NAME, started.serverName).apply()
+            _pairedName.value = started.serverName
             _pairingState.value = PairingState.PinRequired(
                 host = started.host,
                 detail = "Pairing PIN is now displayed on ${started.serverName}. Enter the 6-character hex code below.",
@@ -113,10 +127,6 @@ class WifiRemoteController(context: Context) {
         return result
     }
 
-    /**
-     * Verifies the 6-character hex PIN via SHA-256 secret exchange,
-     * saves the pinned TV certificate fingerprint permanently, and connects to control port 6466.
-     */
     suspend fun submitPairingPin(pin: String): Result<String> {
         val host = _targetHost.value
         if (host.isBlank()) {
@@ -140,10 +150,6 @@ class WifiRemoteController(context: Context) {
         return result
     }
 
-    /**
-     * Opens the persistent mutual-TLS control channel on port 6466 using the saved pinned TV cert.
-     * Preserves PairingState.Paired so transient disconnects never spam the pairing screen.
-     */
     suspend fun connectControl(host: String = _pairedHost.value): Result<Unit> {
         val clean = host.trim()
         if (clean.isBlank()) {
@@ -161,8 +167,8 @@ class WifiRemoteController(context: Context) {
                 },
                 onDisconnected = { reason ->
                     _controlConnected.value = false
+                    _imeState.value = AndroidTvV2Client.ImeState(focused = false)
                     _lastProtocolEvent.value = "Disconnected: $reason"
-                    // Keep saved pairing status intact — never revert to Idle/Pairing screen!
                     if (hasSavedPairing()) {
                         _pairingState.value = PairingState.Paired(getSavedPairedHost())
                     }
@@ -170,6 +176,18 @@ class WifiRemoteController(context: Context) {
                 },
                 onEvent = { msg ->
                     _lastProtocolEvent.value = msg
+                },
+                onCurrentApp = { pkg ->
+                    _currentAppPackage.value = pkg
+                },
+                onVolumeChanged = { vol ->
+                    _volumeState.value = vol
+                },
+                onImeStateChanged = { ime ->
+                    _imeState.value = ime
+                },
+                onRemoteError = { detail ->
+                    onRemoteError?.invoke(detail)
                 },
             ),
         )
@@ -179,10 +197,19 @@ class WifiRemoteController(context: Context) {
 
     suspend fun launchAppLink(appLink: String): Result<Unit> = v2Client.launchAppLink(appLink)
 
+    suspend fun sendText(text: String, replaceExisting: Boolean = false): Result<Unit> =
+        v2Client.sendText(text, replaceExisting)
+
+    fun isImeFieldFocused(): Boolean = v2Client.isImeFieldFocused()
+
     fun forgetPairing() {
         v2Client.closeAll()
-        prefs.edit().remove(KEY_PAIRED_HOST).remove(KEY_SERVER_CERT_SHA256).apply()
+        prefs.edit().remove(KEY_PAIRED_HOST).remove(KEY_SERVER_CERT_SHA256).remove(KEY_PAIRED_NAME).apply()
         _pairedHost.value = ""
+        _pairedName.value = "Lumio Vision 9"
+        _currentAppPackage.value = null
+        _volumeState.value = null
+        _imeState.value = AndroidTvV2Client.ImeState(focused = false)
         _controlConnected.value = false
         _pairingState.value = PairingState.Idle
     }
@@ -196,6 +223,7 @@ class WifiRemoteController(context: Context) {
     companion object {
         private const val PREFS_NAME = "lumio_wifi_v2_prefs"
         private const val KEY_PAIRED_HOST = "paired_host"
+        private const val KEY_PAIRED_NAME = "paired_name"
         private const val KEY_SERVER_CERT_SHA256 = "paired_server_cert_sha256"
     }
 }

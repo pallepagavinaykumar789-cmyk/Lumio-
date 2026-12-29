@@ -57,6 +57,8 @@ enum class TvKeyCode(val label: String, val keyCode: Int) {
     SETTINGS("Settings", 176),
     MENU("Menu", 82),
     SEARCH("Search", 84),
+    ENTER("Enter", 66),
+    DEL("Backspace", 67),
     VOLUME_UP("Volume Up", 24),
     VOLUME_DOWN("Volume Down", 25),
     VOLUME_MUTE("Mute", 164),

@@ -13,11 +13,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Checklist
-import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -35,20 +36,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.lumio.tvremote.ui.HealthMonitorScreen
+import com.lumio.tvremote.ui.AppsScreen
+import com.lumio.tvremote.ui.KeyboardScreen
 import com.lumio.tvremote.ui.RemoteScreen
-import com.lumio.tvremote.ui.TestModeScreen
-import com.lumio.tvremote.ui.WifiConnectScreen
-import com.lumio.tvremote.ui.theme.LumioBackground
-import com.lumio.tvremote.ui.theme.LumioSurface
+import com.lumio.tvremote.ui.SettingsScreen
 import com.lumio.tvremote.ui.theme.LumioTheme
 import com.lumio.tvremote.vm.LumioRemoteViewModel
 
 enum class AppTab(val label: String, val icon: ImageVector) {
     REMOTE("Remote", Icons.Rounded.SettingsRemote),
-    WIFI("Wi-Fi", Icons.Rounded.Wifi),
-    HEALTH("Health", Icons.Rounded.HealthAndSafety),
-    TESTS("Tests", Icons.Rounded.Checklist),
+    APPS("Apps", Icons.Rounded.Apps),
+    KEYBOARD("Keyboard", Icons.Rounded.Keyboard),
+    SETTINGS("Settings", Icons.Rounded.Settings),
 }
 
 class MainActivity : ComponentActivity() {
@@ -56,16 +55,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            LumioTheme {
-                val vm: LumioRemoteViewModel = viewModel()
+            val vm: LumioRemoteViewModel = viewModel()
+            val themeMode by vm.themeMode.collectAsState()
 
-                // Launch directly onto Remote buttons whenever pairing is already saved;
-                // only open Wi-Fi setup screen on first-time unpaired launch.
+            LumioTheme(themeMode = themeMode) {
                 var currentTab by rememberSaveable {
-                    mutableStateOf(if (vm.hasSavedPairing()) AppTab.REMOTE else AppTab.WIFI)
+                    mutableStateOf(if (vm.hasSavedPairing()) AppTab.REMOTE else AppTab.SETTINGS)
                 }
 
-                // Auto-reconnect quietly on screen unlock / foreground resume (no re-pairing, no spam).
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
@@ -85,9 +82,11 @@ class MainActivity : ComponentActivity() {
                     vm.onVoicePermissionResult(granted)
                 }
 
+                val hapticStrength by vm.hapticStrength.collectAsState()
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
+                val voicePartialText by vm.voicePartialText.collectAsState()
                 val isReconnecting by vm.isReconnecting.collectAsState()
                 val discoveredTvs by vm.discoveredTvs.collectAsState()
                 val isDiscovering by vm.isDiscovering.collectAsState()
@@ -96,16 +95,20 @@ class MainActivity : ComponentActivity() {
                 val lastProbe by vm.lastProbe.collectAsState()
                 val controlConnected by vm.controlConnected.collectAsState()
                 val pairedHost by vm.pairedHost.collectAsState()
+                val pairedName by vm.pairedName.collectAsState()
                 val lastProtocolEvent by vm.lastProtocolEvent.collectAsState()
+                val currentAppPackage by vm.currentAppPackage.collectAsState()
+                val volumeState by vm.volumeState.collectAsState()
+                val imeState by vm.imeState.collectAsState()
                 val wifiFeedback by vm.wifiFeedback.collectAsState()
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
                 val testCases by vm.testCases.collectAsState()
 
                 Scaffold(
-                    containerColor = LumioBackground,
+                    containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
-                        NavigationBar(containerColor = LumioSurface) {
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                             AppTab.entries.forEach { tab ->
                                 NavigationBarItem(
                                     selected = currentTab == tab,
@@ -126,11 +129,17 @@ class MainActivity : ComponentActivity() {
                             AppTab.REMOTE -> RemoteScreen(
                                 controlConnected = controlConnected,
                                 isReconnecting = isReconnecting,
+                                pairedName = pairedName,
                                 pairedHost = pairedHost,
+                                volumeState = volumeState,
                                 feedback = remoteFeedback,
                                 tldrPackageName = tldrPackageName,
                                 isVoiceListening = isVoiceListening,
+                                voicePartialText = voicePartialText,
+                                hapticStrength = hapticStrength,
                                 onRetryConnect = { vm.reconnectControl() },
+                                onOpenSettings = { currentTab = AppTab.SETTINGS },
+                                onOpenKeyboard = { currentTab = AppTab.KEYBOARD },
                                 onAction = { vm.handleRemoteAction(it) },
                                 onSaveTldrPackage = { vm.saveTldrPackage(it) },
                                 onRequestVoiceSearch = {
@@ -144,8 +153,34 @@ class MainActivity : ComponentActivity() {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
+                                onCancelVoiceSearch = { vm.cancelVoiceSearch() },
                             )
-                            AppTab.WIFI -> WifiConnectScreen(
+                            AppTab.APPS -> AppsScreen(
+                                controlConnected = controlConnected,
+                                currentAppPackage = currentAppPackage,
+                                tldrPackageName = tldrPackageName,
+                                hapticStrength = hapticStrength,
+                                onAction = { vm.handleRemoteAction(it) },
+                                onSaveTldrPackage = {
+                                    vm.saveTldrPackage(it)
+                                    Toast.makeText(this@MainActivity, "Saved TLDR target: $it", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                            AppTab.KEYBOARD -> KeyboardScreen(
+                                controlConnected = controlConnected,
+                                imeState = imeState,
+                                feedback = remoteFeedback,
+                                hapticStrength = hapticStrength,
+                                onSendText = { vm.sendTextToTv(it) },
+                                onSendEnter = { vm.sendEnterKey() },
+                                onSendBackspace = { vm.sendBackspaceKey() },
+                                onOpenSearchOnTv = { vm.openSearchOnTv() },
+                            )
+                            AppTab.SETTINGS -> SettingsScreen(
+                                themeMode = themeMode,
+                                hapticStrength = hapticStrength,
+                                onThemeModeChange = { vm.setThemeMode(it) },
+                                onHapticStrengthChange = { vm.setHapticStrength(it) },
                                 discoveredTvs = discoveredTvs,
                                 isDiscovering = isDiscovering,
                                 discoveryError = discoveryError,
@@ -154,33 +189,26 @@ class MainActivity : ComponentActivity() {
                                 controlConnected = controlConnected,
                                 pairedHost = pairedHost,
                                 lastProtocolEvent = lastProtocolEvent,
-                                feedback = wifiFeedback,
+                                wifiFeedback = wifiFeedback,
+                                healthSnapshot = healthSnapshot,
+                                healthLogs = healthLogs,
+                                testCases = testCases,
                                 onStartDiscovery = { vm.startWifiDiscovery() },
                                 onStopDiscovery = { vm.stopWifiDiscovery() },
                                 onProbeHost = { vm.probeTvHost(it) },
                                 onStartPairing = { vm.startPairing(it) },
                                 onSubmitPin = { pin ->
-                                    vm.submitPairingPin(pin) {
-                                        // Automatically show remote buttons once pairing succeeds!
-                                        currentTab = AppTab.REMOTE
-                                    }
+                                    vm.submitPairingPin(pin) { currentTab = AppTab.REMOTE }
                                 },
                                 onReconnectControl = { vm.reconnectControl() },
                                 onForgetPairing = { vm.forgetPairing() },
-                            )
-                            AppTab.HEALTH -> HealthMonitorScreen(
-                                snapshot = healthSnapshot,
-                                logs = healthLogs,
-                                onRefresh = { vm.refreshNetworkStatus() },
-                            )
-                            AppTab.TESTS -> TestModeScreen(
-                                testCases = testCases,
-                                onUpdateStatus = { id, status -> vm.updateTestCase(id, status) },
-                                onCopyReport = {
+                                onRefreshHealth = { vm.refreshNetworkStatus() },
+                                onUpdateTestStatus = { id, status -> vm.updateTestCase(id, status) },
+                                onCopyTestReport = {
                                     vm.copyTextToClipboard("Lumio Test Report", vm.buildTestReportText())
                                     Toast.makeText(this@MainActivity, "Test report copied", Toast.LENGTH_SHORT).show()
                                 },
-                                onShareReport = {
+                                onShareTestReport = {
                                     vm.shareText("Lumio TV Remote Test Report", vm.buildTestReportText())
                                 },
                             )

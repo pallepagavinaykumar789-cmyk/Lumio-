@@ -16,7 +16,8 @@ import javax.net.ssl.SSLSocket
 /**
  * Full Android TV Remote Protocol V2 mutual-TLS client:
  * - Pairing service on port 6467 (Protobuf over TLSv1.2, 6-char hex PIN challenge)
- * - Control service on port 6466 (Protobuf over TLSv1.2, keepalive ping/pong, key inject, app links)
+ * - Control service on port 6466 (Protobuf over TLSv1.2, keepalive ping/pong,
+ *   key inject, live IME text input, app links, and live TV telemetry).
  */
 class AndroidTvV2Client(
     private val identity: SelfSignedCertHelper.ClientIdentity,
@@ -39,22 +40,39 @@ class AndroidTvV2Client(
     private var controlOut: OutputStream? = null
     private var controlReaderJob: Job? = null
 
+    // Live IME counters maintained from TV events for RemoteImeBatchEdit
+    @Volatile private var lastImeCounter: Long = 0L
+    @Volatile private var lastFieldCounter: Long = 0L
+    @Volatile private var hasFocusedImeField: Boolean = false
+
     data class PairingStartResult(
         val host: String,
         val serverName: String,
         val serverCertSha256: String,
     )
 
+    data class VolumeState(
+        val level: Int,
+        val max: Int,
+        val muted: Boolean,
+    )
+
+    data class ImeState(
+        val focused: Boolean,
+        val label: String = "",
+        val value: String = "",
+    )
+
     data class ControlCallbacks(
         val onConnected: (host: String) -> Unit,
         val onDisconnected: (reason: String) -> Unit,
         val onEvent: (message: String) -> Unit,
+        val onCurrentApp: (packageName: String) -> Unit = {},
+        val onVolumeChanged: (VolumeState) -> Unit = {},
+        val onImeStateChanged: (ImeState) -> Unit = {},
+        val onRemoteError: (detail: String) -> Unit = {},
     )
 
-    /**
-     * Step 1: Connect to TCP 6467 via mutual TLS, send pairing_request → options → configuration,
-     * and wait for configuration_ack so the TV displays the 6-character hex PIN.
-     */
     suspend fun startPairing(host: String): Result<PairingStartResult> = withContext(Dispatchers.IO) {
         closePairing()
         val cleanHost = host.trim()
@@ -76,7 +94,6 @@ class AndroidTvV2Client(
             val out = socket.outputStream
             val input = socket.inputStream
 
-            // 1) Pairing Request
             out.write(buildPairingRequest(serviceName, clientName))
             out.flush()
             val reqAckFrame = ProtobufLite.readDelimitedFrame(input)
@@ -86,7 +103,6 @@ class AndroidTvV2Client(
                 return@withContext failPairing(socket, "Pairing request rejected (${statusText(reqAck.status)}).")
             }
 
-            // 2) Pairing Option
             out.write(buildPairingOption())
             out.flush()
             val optFrame = ProtobufLite.readDelimitedFrame(input)
@@ -96,7 +112,6 @@ class AndroidTvV2Client(
                 return@withContext failPairing(socket, "Pairing option rejected (${statusText(optMsg.status)}).")
             }
 
-            // 3) Pairing Configuration -> TV pops up 6-char hex PIN on screen!
             out.write(buildPairingConfiguration())
             out.flush()
             val cfgAckFrame = ProtobufLite.readDelimitedFrame(input)
@@ -125,10 +140,6 @@ class AndroidTvV2Client(
         }
     }
 
-    /**
-     * Step 2: Verify the 6-character hex PIN entered by the user, compute SHA-256 secret,
-     * send pairing_secret, and require pairing_secret_ack (status 200).
-     */
     suspend fun submitPairingPin(pin: String): Result<String> = withContext(Dispatchers.IO) {
         val socket = pairingSocket
         val out = pairingOut
@@ -152,8 +163,7 @@ class AndroidTvV2Client(
         }
 
         try {
-            val secretBytes = secretResult.getOrThrow()
-            out.write(buildPairingSecret(secretBytes))
+            out.write(buildPairingSecret(secretResult.getOrThrow()))
             out.flush()
 
             val ackFrame = ProtobufLite.readDelimitedFrame(input)
@@ -172,9 +182,6 @@ class AndroidTvV2Client(
         }
     }
 
-    /**
-     * Step 3: Establish persistent mutual-TLS control channel on port 6466 with pinned TV cert.
-     */
     suspend fun connectControl(
         host: String,
         pinnedServerSha256Hex: String?,
@@ -185,7 +192,7 @@ class AndroidTvV2Client(
         try {
             val sslCtx = SelfSignedCertHelper.createMutualTlsContext(identity, pinnedServerSha256Hex)
             val socket = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
-                soTimeout = 0 // persistent reader thread
+                soTimeout = 0
                 enabledProtocols = arrayOf("TLSv1.2")
             }
             socket.connect(InetSocketAddress(cleanHost, AndroidTvProtocolV2.REMOTE_CONTROL_PORT), connectTimeoutMs)
@@ -195,8 +202,8 @@ class AndroidTvV2Client(
             val input = socket.inputStream
             controlSocket = socket
             controlOut = out
+            hasFocusedImeField = false
 
-            // Send initial configure proactively (some Google TVs expect TV->phone first; reader also responds)
             callbacks.onConnected(cleanHost)
 
             controlReaderJob = scope.launch {
@@ -211,7 +218,7 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.2.0",
+                                        appVersion = "0.4.0",
                                     ),
                                 )
                                 callbacks.onEvent("TV configure handshake acknowledged")
@@ -222,11 +229,60 @@ class AndroidTvV2Client(
                             }
                             ProtobufLite.has(msg, RM_PING_REQUEST) -> {
                                 val ping = ProtobufLite.getMessage(msg, RM_PING_REQUEST) ?: emptyMap()
-                                val val1 = ProtobufLite.getVarint(ping, 1)
-                                sendControlRaw(buildRemotePingResponse(val1))
+                                sendControlRaw(buildRemotePingResponse(ProtobufLite.getVarint(ping, 1)))
+                            }
+                            ProtobufLite.has(msg, RM_SET_VOLUME_LEVEL) -> {
+                                val vol = ProtobufLite.getMessage(msg, RM_SET_VOLUME_LEVEL) ?: emptyMap()
+                                callbacks.onVolumeChanged(
+                                    VolumeState(
+                                        level = ProtobufLite.getVarint(vol, 7).toInt(),
+                                        max = ProtobufLite.getVarint(vol, 6).toInt(),
+                                        muted = ProtobufLite.getVarint(vol, 8) != 0L,
+                                    ),
+                                )
+                            }
+                            ProtobufLite.has(msg, RM_IME_KEY_INJECT) -> {
+                                val ime = ProtobufLite.getMessage(msg, RM_IME_KEY_INJECT) ?: emptyMap()
+                                val appInfo = ProtobufLite.getMessage(ime, 1) ?: emptyMap()
+                                val pkg = ProtobufLite.getString(appInfo, 12)
+                                if (pkg.isNotBlank()) {
+                                    callbacks.onCurrentApp(pkg)
+                                }
+                                val field = ProtobufLite.getMessage(ime, 2)
+                                if (field != null) {
+                                    lastFieldCounter = ProtobufLite.getVarint(field, 1)
+                                    hasFocusedImeField = true
+                                    callbacks.onImeStateChanged(
+                                        ImeState(
+                                            focused = true,
+                                            label = ProtobufLite.getString(field, 6),
+                                            value = ProtobufLite.getString(field, 2),
+                                        ),
+                                    )
+                                }
+                            }
+                            ProtobufLite.has(msg, RM_IME_BATCH_EDIT) -> {
+                                val edit = ProtobufLite.getMessage(msg, RM_IME_BATCH_EDIT) ?: emptyMap()
+                                lastImeCounter = ProtobufLite.getVarint(edit, 1)
+                                lastFieldCounter = ProtobufLite.getVarint(edit, 2)
+                            }
+                            ProtobufLite.has(msg, RM_IME_SHOW_REQUEST) -> {
+                                val show = ProtobufLite.getMessage(msg, RM_IME_SHOW_REQUEST) ?: emptyMap()
+                                val field = ProtobufLite.getMessage(show, 2) ?: emptyMap()
+                                lastFieldCounter = ProtobufLite.getVarint(field, 1)
+                                hasFocusedImeField = true
+                                callbacks.onImeStateChanged(
+                                    ImeState(
+                                        focused = true,
+                                        label = ProtobufLite.getString(field, 6),
+                                        value = ProtobufLite.getString(field, 2),
+                                    ),
+                                )
                             }
                             ProtobufLite.has(msg, RM_ERROR) -> {
-                                callbacks.onEvent("TV reported remote protocol error frame")
+                                val detail = "TV rejected the last command (RemoteError). App or action may not be installed/supported."
+                                callbacks.onRemoteError(detail)
+                                callbacks.onEvent(detail)
                             }
                         }
                     }
@@ -255,13 +311,34 @@ class AndroidTvV2Client(
     suspend fun launchAppLink(appLink: String): Result<Unit> =
         sendControlFrame(buildRemoteAppLinkLaunch(appLink))
 
+    /**
+     * Inserts [text] into the currently focused text input field on the TV using RemoteImeBatchEdit.
+     */
+    suspend fun sendText(text: String, replaceExisting: Boolean = false): Result<Unit> {
+        if (!hasFocusedImeField) {
+            return Result.failure(
+                IllegalStateException("No text field is currently focused on the TV. Open a search/input box on the TV first."),
+            )
+        }
+        val start = if (replaceExisting) 0 else -1
+        val end = if (replaceExisting) 0 else -1
+        return sendControlFrame(
+            buildRemoteImeBatchEdit(
+                imeCounter = lastImeCounter,
+                fieldCounter = lastFieldCounter,
+                text = text,
+                start = start,
+                end = end,
+            ),
+        )
+    }
+
+    fun isImeFieldFocused(): Boolean = hasFocusedImeField
+
     fun isControlConnected(): Boolean = controlSocket?.let { it.isConnected && !it.isClosed } == true
 
     fun closePairing() {
-        try {
-            pairingSocket?.close()
-        } catch (_: Exception) {
-        }
+        try { pairingSocket?.close() } catch (_: Exception) {}
         pairingSocket = null
         pairingOut = null
         pairingIn = null
@@ -272,12 +349,10 @@ class AndroidTvV2Client(
     fun closeControl() {
         controlReaderJob?.cancel()
         controlReaderJob = null
-        try {
-            controlSocket?.close()
-        } catch (_: Exception) {
-        }
+        try { controlSocket?.close() } catch (_: Exception) {}
         controlSocket = null
         controlOut = null
+        hasFocusedImeField = false
     }
 
     fun closeAll() {
@@ -302,10 +377,7 @@ class AndroidTvV2Client(
     }
 
     private fun failPairing(socket: SSLSocket, msg: String): Result<PairingStartResult> {
-        try {
-            socket.close()
-        } catch (_: Exception) {
-        }
+        try { socket.close() } catch (_: Exception) {}
         return Result.failure(IllegalStateException(msg))
     }
 
@@ -348,6 +420,10 @@ class AndroidTvV2Client(
         private const val RM_PING_REQUEST = 8
         private const val RM_PING_RESPONSE = 9
         private const val RM_KEY_INJECT = 10
+        private const val RM_IME_KEY_INJECT = 20
+        private const val RM_IME_BATCH_EDIT = 21
+        private const val RM_IME_SHOW_REQUEST = 22
+        private const val RM_SET_VOLUME_LEVEL = 50
         private const val RM_APP_LINK_LAUNCH_REQUEST = 90
 
         private fun statusText(status: Int): String = when (status) {
@@ -365,33 +441,19 @@ class AndroidTvV2Client(
                 .toDelimitedByteArray()
 
         private fun encodingMessage(): ProtobufLite.Writer =
-            ProtobufLite.Writer()
-                .varint(1, ENCODING_HEXADECIMAL)
-                .varint(2, CODE_LENGTH)
+            ProtobufLite.Writer().varint(1, ENCODING_HEXADECIMAL).varint(2, CODE_LENGTH)
 
         internal fun buildPairingRequest(serviceName: String, clientName: String): ByteArray =
-            pairingEnvelope(
-                PM_PAIRING_REQUEST,
-                ProtobufLite.Writer().string(1, serviceName).string(2, clientName),
-            )
+            pairingEnvelope(PM_PAIRING_REQUEST, ProtobufLite.Writer().string(1, serviceName).string(2, clientName))
 
         internal fun buildPairingOption(): ByteArray =
-            pairingEnvelope(
-                PM_PAIRING_OPTION,
-                ProtobufLite.Writer().message(1, encodingMessage()).varint(3, ROLE_TYPE_INPUT),
-            )
+            pairingEnvelope(PM_PAIRING_OPTION, ProtobufLite.Writer().message(1, encodingMessage()).varint(3, ROLE_TYPE_INPUT))
 
         internal fun buildPairingConfiguration(): ByteArray =
-            pairingEnvelope(
-                PM_PAIRING_CONFIGURATION,
-                ProtobufLite.Writer().message(1, encodingMessage()).varint(2, ROLE_TYPE_INPUT),
-            )
+            pairingEnvelope(PM_PAIRING_CONFIGURATION, ProtobufLite.Writer().message(1, encodingMessage()).varint(2, ROLE_TYPE_INPUT))
 
         internal fun buildPairingSecret(secret: ByteArray): ByteArray =
-            pairingEnvelope(
-                PM_PAIRING_SECRET,
-                ProtobufLite.Writer().bytes(1, secret),
-            )
+            pairingEnvelope(PM_PAIRING_SECRET, ProtobufLite.Writer().bytes(1, secret))
 
         private fun parsePairing(raw: ByteArray): ParsedPairing {
             val msg = ProtobufLite.decode(raw)
@@ -424,23 +486,36 @@ class AndroidTvV2Client(
         }
 
         internal fun buildRemoteSetActive(active: Int = CONFIGURE_CODE): ByteArray =
-            ProtobufLite.Writer()
-                .message(RM_SET_ACTIVE, ProtobufLite.Writer().varint(1, active))
-                .toDelimitedByteArray()
+            ProtobufLite.Writer().message(RM_SET_ACTIVE, ProtobufLite.Writer().varint(1, active)).toDelimitedByteArray()
 
         internal fun buildRemotePingResponse(val1: Long): ByteArray =
-            ProtobufLite.Writer()
-                .message(RM_PING_RESPONSE, ProtobufLite.Writer().varint(1, val1))
-                .toDelimitedByteArray()
+            ProtobufLite.Writer().message(RM_PING_RESPONSE, ProtobufLite.Writer().varint(1, val1)).toDelimitedByteArray()
 
         internal fun buildRemoteKeyInject(keyCode: Int, direction: Int = DIRECTION_SHORT): ByteArray =
-            ProtobufLite.Writer()
-                .message(RM_KEY_INJECT, ProtobufLite.Writer().varint(1, keyCode).varint(2, direction))
-                .toDelimitedByteArray()
+            ProtobufLite.Writer().message(RM_KEY_INJECT, ProtobufLite.Writer().varint(1, keyCode).varint(2, direction)).toDelimitedByteArray()
 
         internal fun buildRemoteAppLinkLaunch(appLink: String): ByteArray =
-            ProtobufLite.Writer()
-                .message(RM_APP_LINK_LAUNCH_REQUEST, ProtobufLite.Writer().string(1, appLink))
-                .toDelimitedByteArray()
+            ProtobufLite.Writer().message(RM_APP_LINK_LAUNCH_REQUEST, ProtobufLite.Writer().string(1, appLink)).toDelimitedByteArray()
+
+        internal fun buildRemoteImeBatchEdit(
+            imeCounter: Long,
+            fieldCounter: Long,
+            text: String,
+            start: Int = -1,
+            end: Int = -1,
+        ): ByteArray {
+            val imeObject = ProtobufLite.Writer()
+                .varint(1, start.toLong())
+                .varint(2, end.toLong())
+                .string(3, text)
+            val edit = ProtobufLite.Writer()
+                .varint(1, 1L) // insert = 1
+                .message(2, imeObject)
+            val body = ProtobufLite.Writer()
+                .varint(1, imeCounter)
+                .varint(2, fieldCounter)
+                .message(3, edit)
+            return ProtobufLite.Writer().message(RM_IME_BATCH_EDIT, body).toDelimitedByteArray()
+        }
     }
 }

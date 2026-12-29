@@ -15,6 +15,10 @@ import com.lumio.tvremote.core.HealthIndicator
 import com.lumio.tvremote.core.HealthMonitor
 import com.lumio.tvremote.core.RemoteAction
 import com.lumio.tvremote.core.TestResultStatus
+import com.lumio.tvremote.ui.theme.ThemeMode
+import com.lumio.tvremote.util.HapticStrength
+import com.lumio.tvremote.util.VoiceSearchHelper
+import com.lumio.tvremote.wifi.AndroidTvV2Client
 import com.lumio.tvremote.wifi.DiscoveredTv
 import com.lumio.tvremote.wifi.PairingState
 import com.lumio.tvremote.wifi.TvEndpointProbe
@@ -37,17 +41,27 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val commandGuard = CommandGuard()
 
     private val prefs = context.getSharedPreferences("lumio_app_prefs", Context.MODE_PRIVATE)
+
+    private val _themeMode = MutableStateFlow(loadThemeMode())
+    val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
+
+    private val _hapticStrength = MutableStateFlow(loadHapticStrength())
+    val hapticStrength: StateFlow<HapticStrength> = _hapticStrength.asStateFlow()
+
     private val _tldrPackageName = MutableStateFlow(prefs.getString("tldr_package_name", "").orEmpty())
     val tldrPackageName: StateFlow<String> = _tldrPackageName.asStateFlow()
 
     private val _voiceListening = MutableStateFlow(false)
     val voiceListening: StateFlow<Boolean> = _voiceListening.asStateFlow()
 
+    private val _voicePartialText = MutableStateFlow("")
+    val voicePartialText: StateFlow<String> = _voicePartialText.asStateFlow()
+
     private val _isReconnecting = MutableStateFlow(false)
     val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
 
     private val _remoteFeedback = MutableStateFlow(
-        if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect your Lumio Vision 9 on the Wi-Fi tab to get started.",
+        if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect your Lumio TV in Settings → Wi-Fi Pairing.",
     )
     val remoteFeedback: StateFlow<String> = _remoteFeedback.asStateFlow()
 
@@ -64,10 +78,26 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val lastProbe: StateFlow<TvEndpointProbe?> = wifiController.lastProbe
     val controlConnected: StateFlow<Boolean> = wifiController.controlConnected
     val pairedHost: StateFlow<String> = wifiController.pairedHost
+    val pairedName: StateFlow<String> = wifiController.pairedName
     val lastProtocolEvent: StateFlow<String?> = wifiController.lastProtocolEvent
+    val currentAppPackage: StateFlow<String?> = wifiController.currentAppPackage
+    val volumeState: StateFlow<AndroidTvV2Client.VolumeState?> = wifiController.volumeState
+    val imeState: StateFlow<AndroidTvV2Client.ImeState> = wifiController.imeState
 
     private var reconnectJob: Job? = null
     private var isAppInForeground: Boolean = true
+
+    private val voiceHelper = VoiceSearchHelper(
+        context = context,
+        onListeningChanged = { listening -> _voiceListening.value = listening },
+        onPartialText = { partial -> _voicePartialText.value = partial },
+        onFinalText = { spoken -> handleRecognizedVoiceQuery(spoken) },
+        onError = { err ->
+            _voicePartialText.value = ""
+            _remoteFeedback.value = err
+            healthMonitor.addLog(DiagnosticSeverity.WARN, "VoiceSearch", err, "No crash")
+        },
+    )
 
     init {
         wifiController.setDisconnectListener { reason ->
@@ -83,6 +113,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 scheduleQuietReconnect()
             }
         }
+        wifiController.setRemoteErrorListener { detail ->
+            _remoteFeedback.value = detail
+            healthMonitor.recordCommandFailure("Wi-Fi V2", detail)
+        }
         refreshNetworkStatus()
         if (wifiController.hasSavedPairing()) {
             scheduleQuietReconnect()
@@ -91,10 +125,16 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     fun hasSavedPairing(): Boolean = wifiController.hasSavedPairing()
 
-    /**
-     * Called when the phone screen unlocks or the app returns to the foreground (ON_RESUME).
-     * Never opens pairing screens or wipes credentials — quietly reconnects with backoff.
-     */
+    fun setThemeMode(mode: ThemeMode) {
+        _themeMode.value = mode
+        prefs.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun setHapticStrength(strength: HapticStrength) {
+        _hapticStrength.value = strength
+        prefs.edit().putString("haptic_strength", strength.name).apply()
+    }
+
     fun onAppResumed() {
         isAppInForeground = true
         refreshNetworkStatus()
@@ -105,6 +145,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     fun onAppPaused() {
         isAppInForeground = false
+        voiceHelper.stop()
         reconnectJob?.cancel()
         reconnectJob = null
         _isReconnecting.value = false
@@ -119,22 +160,15 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         connectionManager.updateWifiAvailability(wifiConnected)
 
         when {
-            controlConnected.value -> {
+            controlConnected.value ->
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to ${pairedHost.value}:6466")
-            }
-            wifiController.hasSavedPairing() -> {
+            wifiController.hasSavedPairing() ->
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting… (${pairedHost.value})")
-            }
-            else -> {
+            else ->
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Not paired yet")
-            }
         }
     }
 
-    /**
-     * Single cancellable quiet reconnect loop with exponential backoff (1s -> 2s -> 4s -> 8s -> 12s).
-     * Logs errors cleanly, never crashes, never spams pairing screens.
-     */
     fun scheduleQuietReconnect() {
         if (!wifiController.hasSavedPairing() || controlConnected.value) return
         if (reconnectJob?.isActive == true) return
@@ -198,7 +232,6 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         when (val decision = commandGuard.evaluate(action)) {
             is CommandGuard.GuardDecision.Suppress -> {
                 _remoteFeedback.value = decision.reason
-                healthMonitor.addLog(DiagnosticSeverity.WARN, "CommandGuard", decision.reason, "Suppressed duplicate")
                 return
             }
             CommandGuard.GuardDecision.Allow -> Unit
@@ -209,18 +242,18 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 _remoteFeedback.value = "Reconnecting…"
                 scheduleQuietReconnect()
             } else {
-                _remoteFeedback.value = "Not paired yet. Open Wi-Fi tab once to pair with Lumio Vision 9."
+                _remoteFeedback.value = "Not paired yet. Open Settings → Wi-Fi Pairing."
             }
             return
         }
 
         when (action) {
-            RemoteAction.SHORTCUT_NETFLIX -> launchWifiAppLink("https://www.netflix.com/title", "Netflix")
+            RemoteAction.SHORTCUT_NETFLIX -> launchWifiAppLink("https://www.netflix.com/title/80018499", "Netflix")
             RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
             RemoteAction.SHORTCUT_TLDR -> {
                 val pkg = _tldrPackageName.value.trim()
                 if (pkg.isEmpty()) {
-                    _remoteFeedback.value = "TLDR package not set yet. Tap the edit icon on TLDR to configure it."
+                    _remoteFeedback.value = "TLDR not configured yet. Open TLDR on TV while connected, then tap Apps → Save as TLDR."
                 } else {
                     val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
                     launchWifiAppLink(link, "TLDR ($pkg)")
@@ -229,50 +262,112 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             RemoteAction.VOICE_SEARCH -> sendWifiKey(action, TvKeyCode.SEARCH)
             else -> {
                 val key = mapActionToTvKey(action)
-                if (key != null) {
-                    sendWifiKey(action, key)
-                } else {
-                    _remoteFeedback.value = "${action.label} has no mapped Android TV key code."
-                }
+                if (key != null) sendWifiKey(action, key)
             }
         }
     }
 
     private fun sendWifiKey(action: RemoteAction, keyCode: TvKeyCode) {
         viewModelScope.launch {
-            val result = try {
-                wifiController.sendKey(keyCode)
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+            val result = try { wifiController.sendKey(keyCode) } catch (e: Exception) { Result.failure(e) }
             result.onSuccess {
                 _remoteFeedback.value = "Sent ${action.label}"
                 healthMonitor.recordSuccessfulCommand("Wi-Fi: ${action.label}")
             }.onFailure { err ->
-                val msg = "Failed to send ${action.label}: ${err.message ?: "Socket error"}"
                 _remoteFeedback.value = "Reconnecting…"
-                healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
-                if (wifiController.hasSavedPairing()) {
-                    scheduleQuietReconnect()
-                }
+                healthMonitor.recordCommandFailure("Wi-Fi V2", err.message ?: "Socket error")
+                if (wifiController.hasSavedPairing()) scheduleQuietReconnect()
             }
         }
     }
 
     private fun launchWifiAppLink(link: String, label: String) {
         viewModelScope.launch {
-            val result = try {
-                wifiController.launchAppLink(link)
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+            val result = try { wifiController.launchAppLink(link) } catch (e: Exception) { Result.failure(e) }
             result.onSuccess {
-                _remoteFeedback.value = "Launched $label"
+                _remoteFeedback.value = "Sent $label launch link to TV"
                 healthMonitor.recordSuccessfulCommand("App Link: $label")
             }.onFailure { err ->
                 val msg = "Failed to launch $label: ${err.message ?: "Socket error"}"
                 _remoteFeedback.value = msg
                 healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+            }
+        }
+    }
+
+    fun sendTextToTv(text: String) {
+        if (!controlConnected.value) {
+            _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            return
+        }
+        viewModelScope.launch {
+            val result = wifiController.sendText(text)
+            result.onSuccess {
+                _remoteFeedback.value = "Sent text to TV"
+                healthMonitor.recordSuccessfulCommand("IME Text")
+            }.onFailure { err ->
+                val msg = err.message ?: "No focused input field on TV."
+                _remoteFeedback.value = msg
+                healthMonitor.addLog(DiagnosticSeverity.WARN, "Keyboard", msg, "Open a text box on TV first")
+            }
+        }
+    }
+
+    fun sendEnterKey() = sendWifiKey(RemoteAction.OK, TvKeyCode.ENTER)
+    fun sendBackspaceKey() = sendWifiKey(RemoteAction.BACK, TvKeyCode.DEL)
+    fun openSearchOnTv() = sendWifiKey(RemoteAction.VOICE_SEARCH, TvKeyCode.SEARCH)
+
+    fun saveTldrPackage(packageName: String) {
+        val cleaned = packageName.trim()
+        _tldrPackageName.value = cleaned
+        prefs.edit().putString("tldr_package_name", cleaned).apply()
+        _remoteFeedback.value = if (cleaned.isEmpty()) "TLDR target cleared." else "Saved TLDR target: $cleaned"
+    }
+
+    fun onVoicePermissionResult(granted: Boolean) {
+        if (!granted) {
+            _voiceListening.value = false
+            _remoteFeedback.value = "Microphone permission denied. Voice search needs RECORD_AUDIO."
+            return
+        }
+        if (!controlConnected.value) {
+            _voiceListening.value = false
+            _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            if (wifiController.hasSavedPairing()) scheduleQuietReconnect()
+            return
+        }
+        _voicePartialText.value = ""
+        voiceHelper.start()
+    }
+
+    fun cancelVoiceSearch() {
+        voiceHelper.stop()
+        _voicePartialText.value = ""
+        _remoteFeedback.value = "Voice search cancelled."
+    }
+
+    private fun handleRecognizedVoiceQuery(spoken: String) {
+        _voicePartialText.value = ""
+        _remoteFeedback.value = "Heard: \"$spoken\""
+        viewModelScope.launch {
+            if (!wifiController.isImeFieldFocused()) {
+                wifiController.sendKey(TvKeyCode.SEARCH)
+                delay(700L)
+            }
+            val result = wifiController.sendText(spoken)
+            if (result.isSuccess) {
+                delay(150L)
+                wifiController.sendKey(TvKeyCode.ENTER)
+                _remoteFeedback.value = "Searched TV for: \"$spoken\""
+                healthMonitor.recordSuccessfulCommand("Voice: $spoken")
+            } else {
+                _remoteFeedback.value = "Heard \"$spoken\", but TV did not expose an active search box. Use the Keyboard tab to send it."
+                healthMonitor.addLog(
+                    DiagnosticSeverity.WARN,
+                    "VoiceSearch",
+                    "Recognized text but no focused TV IME field",
+                    "Did not fake success",
+                )
             }
         }
     }
@@ -311,40 +406,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         else -> null
     }
 
-    fun saveTldrPackage(packageName: String) {
-        val cleaned = packageName.trim()
-        _tldrPackageName.value = cleaned
-        prefs.edit().putString("tldr_package_name", cleaned).apply()
-        _remoteFeedback.value = if (cleaned.isEmpty()) {
-            "TLDR package cleared."
-        } else {
-            "Saved TLDR package: $cleaned"
-        }
-    }
-
-    fun onVoicePermissionResult(granted: Boolean) {
-        if (!granted) {
-            _voiceListening.value = false
-            _remoteFeedback.value = "Microphone permission denied. Voice search requires RECORD_AUDIO."
-            return
-        }
-        if (!controlConnected.value) {
-            _voiceListening.value = false
-            _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Pair via Wi-Fi tab first."
-            if (wifiController.hasSavedPairing()) scheduleQuietReconnect()
-            return
-        }
-        _voiceListening.value = true
-        sendWifiKey(RemoteAction.VOICE_SEARCH, TvKeyCode.SEARCH)
-        viewModelScope.launch {
-            delay(1_200L)
-            _voiceListening.value = false
-        }
-    }
-
     fun startWifiDiscovery() {
         if (!wifiController.isWifiConnected()) {
-            _wifiFeedback.value = "Phone is not on Wi-Fi. Connect to the same Wi-Fi network as Lumio Vision 9."
+            _wifiFeedback.value = "Phone is not on Wi-Fi. Connect to the same Wi-Fi network as Lumio TV."
             healthMonitor.updateWifiHealth(HealthIndicator.RED, "Wi-Fi disconnected")
             return
         }
@@ -373,7 +437,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     fun startPairing(host: String) {
         if (!wifiController.isWifiConnected()) {
-            _wifiFeedback.value = "Phone is not on Wi-Fi. Connect to the same network as Lumio Vision 9."
+            _wifiFeedback.value = "Phone is not on Wi-Fi. Connect to the same network as Lumio TV."
             return
         }
         viewModelScope.launch {
@@ -397,12 +461,6 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 _wifiFeedback.value = "Paired successfully! Connected to ${pairedHost.value}:6466."
                 _remoteFeedback.value = "Connected to ${pairedHost.value}"
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to ${pairedHost.value}:6466")
-                healthMonitor.addLog(
-                    DiagnosticSeverity.INFO,
-                    "Wi-Fi Pairing",
-                    "PIN verified and TV certificate pinned",
-                    "Saved permanently; switched to Remote buttons",
-                )
                 onPairedSuccess()
             }.onFailure { err ->
                 val msg = err.message ?: "PIN verification failed."
@@ -412,9 +470,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun reconnectControl() {
-        scheduleQuietReconnect()
-    }
+    fun reconnectControl() = scheduleQuietReconnect()
 
     fun forgetPairing() {
         reconnectJob?.cancel()
@@ -422,7 +478,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         _isReconnecting.value = false
         wifiController.forgetPairing()
         _wifiFeedback.value = "Saved pairing cleared. Tap Start Pairing to pair again."
-        _remoteFeedback.value = "Not paired yet. Open Wi-Fi tab to pair with Lumio Vision 9."
+        _remoteFeedback.value = "Not paired yet. Open Settings → Wi-Fi Pairing."
         healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Unpaired")
     }
 
@@ -430,15 +486,15 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         _testCases.update { list ->
             list.map { tc ->
                 if (tc.id == id) {
-                    val detail = when (status) {
-                        TestResultStatus.PASS -> "Verified on real hardware"
-                        TestResultStatus.FAIL -> "Failed during real hardware test"
-                        TestResultStatus.NOT_TESTED -> "Awaiting real hardware test"
-                    }
-                    tc.copy(status = status, detail = detail)
-                } else {
-                    tc
-                }
+                    tc.copy(
+                        status = status,
+                        detail = when (status) {
+                            TestResultStatus.PASS -> "Verified on real hardware"
+                            TestResultStatus.FAIL -> "Failed during real hardware test"
+                            TestResultStatus.NOT_TESTED -> "Awaiting real hardware test"
+                        },
+                    )
+                } else tc
             }
         }
     }
@@ -459,33 +515,44 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun buildTestReportText(): String = buildString {
-        appendLine("=== LUMIO TV REMOTE (WI-FI ONLY) TEST REPORT ===")
+        appendLine("=== LUMIO TV REMOTE TEST REPORT ===")
         testCases.value.forEach { tc ->
             appendLine("${tc.id}. [${tc.status.label}] ${tc.title} (${tc.category}) — ${tc.detail}")
         }
     }
 
+    private fun loadThemeMode(): ThemeMode {
+        val raw = prefs.getString("theme_mode", ThemeMode.DARK.name)
+        return ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.DARK
+    }
+
+    private fun loadHapticStrength(): HapticStrength {
+        val raw = prefs.getString("haptic_strength", HapticStrength.VERY_LIGHT.name)
+        return HapticStrength.entries.firstOrNull { it.name == raw } ?: HapticStrength.VERY_LIGHT
+    }
+
     override fun onCleared() {
         super.onCleared()
+        voiceHelper.stop()
         reconnectJob?.cancel()
         wifiController.cleanup()
     }
 
     private fun initialTestCases(): List<DeviceTestCase> = listOf(
-        DeviceTestCase(1, "App installation", "Core"),
-        DeviceTestCase(2, "App startup (auto-opens Remote when paired)", "Core"),
-        DeviceTestCase(3, "Wi-Fi mDNS discovery", "Wi-Fi"),
-        DeviceTestCase(4, "TLS pairing with 6-char PIN", "Wi-Fi"),
-        DeviceTestCase(5, "Screen lock/unlock auto-reconnect (no re-pair)", "Reconnect"),
-        DeviceTestCase(6, "Quiet 'Reconnecting…' banner & backoff retry", "Reconnect"),
-        DeviceTestCase(7, "D-pad (Up/Down/Left/Right/OK)", "Remote"),
-        DeviceTestCase(8, "Back and Home", "Remote"),
-        DeviceTestCase(9, "Volume Up/Down and Mute", "Remote"),
-        DeviceTestCase(10, "Power (guarded against double-send)", "Remote"),
-        DeviceTestCase(11, "Netflix shortcut", "Shortcuts"),
-        DeviceTestCase(12, "YouTube shortcut", "Shortcuts"),
-        DeviceTestCase(13, "TLDR shortcut (configured package)", "Shortcuts"),
-        DeviceTestCase(14, "Voice search (mic permission + search key)", "Voice"),
+        DeviceTestCase(1, "App installation & startup", "Core"),
+        DeviceTestCase(2, "Wi-Fi mDNS discovery & TLS pairing", "Wi-Fi"),
+        DeviceTestCase(3, "Screen lock/unlock quiet auto-reconnect", "Reconnect"),
+        DeviceTestCase(4, "D-pad (Up/Down/Left/Right/OK)", "Remote"),
+        DeviceTestCase(5, "Back, Home, Menu, Input", "Remote"),
+        DeviceTestCase(6, "Volume Up/Down & Mute", "Remote"),
+        DeviceTestCase(7, "Power (guarded against double-send)", "Remote"),
+        DeviceTestCase(8, "Very Light (2/10) haptic feedback", "Haptics"),
+        DeviceTestCase(9, "Voice search (SpeechRecognizer + TV IME)", "Voice"),
+        DeviceTestCase(10, "Keyboard live text entry", "Keyboard"),
+        DeviceTestCase(11, "Netflix deep-link launch", "Apps"),
+        DeviceTestCase(12, "YouTube deep-link launch", "Apps"),
+        DeviceTestCase(13, "TLDR live package capture & launch", "Apps"),
+        DeviceTestCase(14, "Dark / Light / System theme switch", "UI"),
         DeviceTestCase(15, "Connection error logging (no crash)", "Stability"),
     )
 }
