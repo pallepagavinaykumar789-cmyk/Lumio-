@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +53,7 @@ import com.lumio.tvremote.ui.AppsScreen
 import com.lumio.tvremote.ui.KeyboardScreen
 import com.lumio.tvremote.ui.RemoteScreen
 import com.lumio.tvremote.ui.SettingsScreen
+import com.lumio.tvremote.ui.WifiConnectScreen
 import com.lumio.tvremote.ui.theme.LumioTheme
 import com.lumio.tvremote.vm.LumioRemoteViewModel
 
@@ -60,6 +62,7 @@ enum class AppTab(val label: String, val icon: ImageVector) {
     APPS("Apps", Icons.Rounded.Apps),
     KEYBOARD("Keyboard", Icons.Rounded.Keyboard),
     SETTINGS("Settings", Icons.Rounded.Settings),
+    WIFI("Wi-Fi", Icons.Rounded.Wifi),
 }
 
 class MainActivity : ComponentActivity() {
@@ -187,15 +190,14 @@ class MainActivity : ComponentActivity() {
                                 pairedHost = pairedHost,
                                 volumeState = volumeState,
                                 feedback = remoteFeedback,
-                                tldrPackageName = tldrPackageName,
                                 isVoiceListening = isVoiceListening,
                                 voicePartialText = voicePartialText,
                                 hapticStrength = hapticStrength,
                                 onRetryConnect = { vm.reconnectControl() },
                                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                                 onOpenKeyboard = { currentTab = AppTab.KEYBOARD },
+                                onOpenWifi = { currentTab = AppTab.WIFI },
                                 onAction = { vm.handleRemoteAction(it) },
-                                onSaveTldrPackage = { vm.saveTldrPackage(it) },
                                 onRequestVoiceSearch = {
                                     val granted = ContextCompat.checkSelfPermission(
                                         this@MainActivity,
@@ -270,6 +272,26 @@ class MainActivity : ComponentActivity() {
                                 onShareTestReport = {
                                     vm.shareText("Lumio TV Remote Test Report", vm.buildTestReportText())
                                 },
+                            )
+                            AppTab.WIFI -> WifiConnectScreen(
+                                discoveredTvs = discoveredTvs,
+                                isDiscovering = isDiscovering,
+                                discoveryError = discoveryError,
+                                pairingState = pairingState,
+                                lastProbe = lastProbe,
+                                controlConnected = controlConnected,
+                                pairedHost = pairedHost,
+                                lastProtocolEvent = lastProtocolEvent,
+                                feedback = wifiFeedback,
+                                onStartDiscovery = { vm.startWifiDiscovery() },
+                                onStopDiscovery = { vm.stopWifiDiscovery() },
+                                onProbeHost = { vm.probeTvHost(it) },
+                                onStartPairing = { vm.startPairing(it) },
+                                onSubmitPin = { pin ->
+                                    vm.submitPairingPin(pin) { currentTab = AppTab.REMOTE }
+                                },
+                                onReconnectControl = { vm.reconnectControl() },
+                                onForgetPairing = { vm.forgetPairing() },
                             )
                         }
                     }
