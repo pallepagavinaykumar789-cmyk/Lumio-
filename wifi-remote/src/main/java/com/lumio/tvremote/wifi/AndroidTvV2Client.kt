@@ -43,6 +43,8 @@ class AndroidTvV2Client(
     // Live IME counters maintained from TV events for RemoteImeBatchEdit
     @Volatile private var lastImeCounter: Long = 0L
     @Volatile private var lastFieldCounter: Long = 0L
+    @Volatile private var lastFieldValue: String = ""
+    @Volatile private var hasImeCounter: Boolean = false
     @Volatile private var hasFocusedImeField: Boolean = false
 
     data class PairingStartResult(
@@ -251,12 +253,14 @@ class AndroidTvV2Client(
                                 val field = ProtobufLite.getMessage(ime, 2)
                                 if (field != null) {
                                     lastFieldCounter = ProtobufLite.getVarint(field, 1)
+                                    val fieldValue = ProtobufLite.getString(field, 2)
+                                    lastFieldValue = fieldValue
                                     hasFocusedImeField = true
                                     callbacks.onImeStateChanged(
                                         ImeState(
                                             focused = true,
                                             label = ProtobufLite.getString(field, 6),
-                                            value = ProtobufLite.getString(field, 2),
+                                            value = fieldValue,
                                         ),
                                     )
                                 }
@@ -265,17 +269,20 @@ class AndroidTvV2Client(
                                 val edit = ProtobufLite.getMessage(msg, RM_IME_BATCH_EDIT) ?: emptyMap()
                                 lastImeCounter = ProtobufLite.getVarint(edit, 1)
                                 lastFieldCounter = ProtobufLite.getVarint(edit, 2)
+                                hasImeCounter = true
                             }
                             ProtobufLite.has(msg, RM_IME_SHOW_REQUEST) -> {
                                 val show = ProtobufLite.getMessage(msg, RM_IME_SHOW_REQUEST) ?: emptyMap()
                                 val field = ProtobufLite.getMessage(show, 2) ?: emptyMap()
                                 lastFieldCounter = ProtobufLite.getVarint(field, 1)
+                                val fieldValue = ProtobufLite.getString(field, 2)
+                                lastFieldValue = fieldValue
                                 hasFocusedImeField = true
                                 callbacks.onImeStateChanged(
                                     ImeState(
                                         focused = true,
                                         label = ProtobufLite.getString(field, 6),
-                                        value = ProtobufLite.getString(field, 2),
+                                        value = fieldValue,
                                     ),
                                 )
                             }
@@ -311,18 +318,27 @@ class AndroidTvV2Client(
     suspend fun launchAppLink(appLink: String): Result<Unit> =
         sendControlFrame(buildRemoteAppLinkLaunch(appLink))
 
+    data class TextDeliveryResult(
+        val method: String,
+        val sentCharacters: Int,
+        val unsupportedChars: List<Char> = emptyList(),
+    )
+
     /**
-     * Inserts [text] into the currently focused text input field on the TV using RemoteImeBatchEdit.
+     * Inserts or replaces [text] inside the currently focused TV input field using
+     * valid non-negative [start, end) ranges in RemoteImeBatchEdit.
+     * Supports full Unicode (including Telugu) when the TV exposes an active IME field.
      */
-    suspend fun sendText(text: String, replaceExisting: Boolean = false): Result<Unit> {
+    suspend fun sendText(text: String, replaceExisting: Boolean = false): Result<TextDeliveryResult> {
         if (!hasFocusedImeField) {
             return Result.failure(
-                IllegalStateException("No text field is currently focused on the TV. Open a search/input box on the TV first."),
+                IllegalStateException("No text field is currently focused on the TV."),
             )
         }
-        val start = if (replaceExisting) 0 else -1
-        val end = if (replaceExisting) 0 else -1
-        return sendControlFrame(
+        val currentLen = lastFieldValue.length
+        val start = if (replaceExisting) 0 else currentLen
+        val end = currentLen
+        val result = sendControlFrame(
             buildRemoteImeBatchEdit(
                 imeCounter = lastImeCounter,
                 fieldCounter = lastFieldCounter,
@@ -331,9 +347,88 @@ class AndroidTvV2Client(
                 end = end,
             ),
         )
+        return if (result.isSuccess) {
+            lastFieldValue = if (replaceExisting) text else (lastFieldValue + text)
+            Result.success(
+                TextDeliveryResult(
+                    method = if (hasImeCounter) "TV IME (batch edit)" else "TV IME (default counter)",
+                    sentCharacters = text.length,
+                ),
+            )
+        } else {
+            Result.failure(result.exceptionOrNull()!!)
+        }
+    }
+
+    /**
+     * Clears the focused text field on the TV using RemoteImeBatchEdit [0, len) -> "".
+     * Falls back to repeated KEYCODE_DEL only when no IME field is active.
+     */
+    suspend fun clearFocusedText(): Result<String> {
+        if (hasFocusedImeField) {
+            val len = lastFieldValue.length
+            val res = sendControlFrame(
+                buildRemoteImeBatchEdit(
+                    imeCounter = lastImeCounter,
+                    fieldCounter = lastFieldCounter,
+                    text = "",
+                    start = 0,
+                    end = len,
+                ),
+            )
+            return if (res.isSuccess) {
+                lastFieldValue = ""
+                Result.success("Cleared focused TV text field via IME.")
+            } else {
+                Result.failure(res.exceptionOrNull()!!)
+            }
+        }
+        // Safe bounded fallback: send 10 DEL presses with pacing
+        return try {
+            withContext(Dispatchers.IO) {
+                repeat(10) {
+                    sendControlRaw(buildRemoteKeyInject(TvKeyCode.DEL.keyCode, DIRECTION_SHORT))
+                    kotlinx.coroutines.delay(35L)
+                }
+            }
+            Result.success("Sent 10 Backspace keys (no active TV IME field detected).")
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Safe character-by-character ASCII fallback using RemoteKeyInject with 45ms pacing
+     * so characters arrive in order without dropping. Honestly reports unsupported Unicode chars.
+     */
+    suspend fun sendTextViaKeyFallback(text: String): Result<TextDeliveryResult> = withContext(Dispatchers.IO) {
+        val plan = KeyCodeMapper.plan(text)
+        if (plan.keyCodes.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalArgumentException(
+                    "None of the characters can be sent via key fallback (Unicode like Telugu requires an active TV IME text box).",
+                ),
+            )
+        }
+        try {
+            for (code in plan.keyCodes) {
+                sendControlRaw(buildRemoteKeyInject(code, DIRECTION_SHORT))
+                kotlinx.coroutines.delay(45L)
+            }
+            Result.success(
+                TextDeliveryResult(
+                    method = "Key Injection fallback",
+                    sentCharacters = plan.keyCodes.size,
+                    unsupportedChars = plan.unsupportedChars,
+                ),
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun isImeFieldFocused(): Boolean = hasFocusedImeField
+    fun hasImeCounter(): Boolean = hasImeCounter
 
     fun isControlConnected(): Boolean = controlSocket?.let { it.isConnected && !it.isClosed } == true
 
@@ -353,6 +448,8 @@ class AndroidTvV2Client(
         controlSocket = null
         controlOut = null
         hasFocusedImeField = false
+        hasImeCounter = false
+        lastFieldValue = ""
     }
 
     fun closeAll() {

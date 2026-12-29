@@ -9,28 +9,40 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsRemote
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -87,6 +99,7 @@ class MainActivity : ComponentActivity() {
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
                 val voicePartialText by vm.voicePartialText.collectAsState()
+                val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
                 val isReconnecting by vm.isReconnecting.collectAsState()
                 val discoveredTvs by vm.discoveredTvs.collectAsState()
                 val isDiscovering by vm.isDiscovering.collectAsState()
@@ -104,6 +117,47 @@ class MainActivity : ComponentActivity() {
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
                 val testCases by vm.testCases.collectAsState()
+
+                // Editable confirmation dialog for phone speech-to-text before sending to TV
+                pendingVoiceQuery?.let { initialSpoken ->
+                    var edited by remember(initialSpoken) { mutableStateOf(initialSpoken) }
+                    AlertDialog(
+                        onDismissRequest = { vm.dismissVoicePreview() },
+                        title = { Text("Voice Search Preview") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = edited,
+                                    onValueChange = { edited = it },
+                                    label = { Text("Edit recognized text") },
+                                    minLines = 2,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    "Phone speech-to-text sends your query via YouTube TV deep link or TV text input (does not trigger the physical TV microphone).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = { vm.confirmVoiceSearchYouTube(edited) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF0000)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Search on YouTube TV", color = Color.White)
+                                }
+                                OutlinedButton(
+                                    onClick = { vm.confirmVoiceSendToTvInput(edited) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Send to TV Input & Enter")
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { vm.dismissVoicePreview() }) { Text("Cancel") }
+                        },
+                    )
+                }
 
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
@@ -171,9 +225,14 @@ class MainActivity : ComponentActivity() {
                                 imeState = imeState,
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,
-                                onSendText = { vm.sendTextToTv(it) },
+                                onSendText = { text, submitEnter, useKeyFallbackOnly ->
+                                    vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly)
+                                },
+                                onSearchOnYouTube = { vm.searchOnYouTube(it) },
+                                onClearTvField = { vm.clearTvTextField() },
                                 onSendEnter = { vm.sendEnterKey() },
                                 onSendBackspace = { vm.sendBackspaceKey() },
+                                onSendDelete = { vm.sendDeleteKey() },
                                 onOpenSearchOnTv = { vm.openSearchOnTv() },
                             )
                             AppTab.SETTINGS -> SettingsScreen(

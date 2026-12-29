@@ -59,6 +59,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _voicePartialText = MutableStateFlow("")
     val voicePartialText: StateFlow<String> = _voicePartialText.asStateFlow()
 
+    private val _pendingVoiceQuery = MutableStateFlow<String?>(null)
+    val pendingVoiceQuery: StateFlow<String?> = _pendingVoiceQuery.asStateFlow()
+
     private val _isReconnecting = MutableStateFlow(false)
     val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
 
@@ -294,26 +297,90 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun sendTextToTv(text: String) {
+    fun sendTextToTv(
+        text: String,
+        submitEnter: Boolean = false,
+        useKeyFallbackOnly: Boolean = false,
+    ) {
         if (!controlConnected.value) {
             _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
             return
         }
+        val payload = text
+        if (payload.isEmpty()) {
+            _remoteFeedback.value = "Type some text first."
+            return
+        }
         viewModelScope.launch {
-            val result = wifiController.sendText(text)
-            result.onSuccess {
-                _remoteFeedback.value = "Sent text to TV"
-                healthMonitor.recordSuccessfulCommand("IME Text")
+            val result = if (!useKeyFallbackOnly && wifiController.isImeFieldFocused()) {
+                wifiController.sendText(payload, replaceExisting = false)
+            } else {
+                wifiController.sendTextViaKeyFallback(payload)
+            }
+
+            result.onSuccess { delivery ->
+                val unsupportedNote = if (delivery.unsupportedChars.isNotEmpty()) {
+                    " (unsupported chars skipped: ${delivery.unsupportedChars.joinToString("")})"
+                } else ""
+                _remoteFeedback.value =
+                    "Sent ${delivery.sentCharacters} char(s) via ${delivery.method}$unsupportedNote"
+                healthMonitor.recordSuccessfulCommand("${delivery.method}: ${delivery.sentCharacters} chars")
+                if (submitEnter) {
+                    delay(120L)
+                    wifiController.sendKey(TvKeyCode.ENTER)
+                }
             }.onFailure { err ->
-                val msg = err.message ?: "No focused input field on TV."
+                val msg = err.message ?: "Failed to deliver text to TV."
                 _remoteFeedback.value = msg
-                healthMonitor.addLog(DiagnosticSeverity.WARN, "Keyboard", msg, "Open a text box on TV first")
+                healthMonitor.addLog(DiagnosticSeverity.WARN, "Keyboard", msg, "Did not report fake success")
+            }
+        }
+    }
+
+    fun clearTvTextField() {
+        if (!controlConnected.value) {
+            _remoteFeedback.value = "Connect to TV first."
+            return
+        }
+        viewModelScope.launch {
+            val result = wifiController.clearFocusedText()
+            result.onSuccess { msg ->
+                _remoteFeedback.value = msg
+                healthMonitor.recordSuccessfulCommand("Clear TV Field")
+            }.onFailure { err ->
+                _remoteFeedback.value = "Clear failed: ${err.message ?: "Socket error"}"
+            }
+        }
+    }
+
+    fun searchOnYouTube(rawQuery: String) {
+        if (!controlConnected.value) {
+            _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            return
+        }
+        val parsed = com.lumio.tvremote.wifi.VoiceQueryParser.parse(rawQuery)
+        val cleanQuery = when (parsed) {
+            is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.YouTubeSearch -> parsed.query
+            is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.GeneralSearch -> parsed.query
+        }
+        val uri = com.lumio.tvremote.wifi.VoiceQueryParser.buildYouTubeSearchUri(cleanQuery)
+        viewModelScope.launch {
+            val res = wifiController.launchAppLink(uri)
+            res.onSuccess {
+                _remoteFeedback.value =
+                    "Sent YouTube search link for \"$cleanQuery\" to TV. (Note: V2 protocol does not confirm visual results.)"
+                healthMonitor.recordSuccessfulCommand("YouTube Search: $cleanQuery")
+            }.onFailure { err ->
+                val msg = "YouTube search failed: ${err.message ?: "Socket error"}"
+                _remoteFeedback.value = msg
+                healthMonitor.recordCommandFailure("YouTube Search", msg)
             }
         }
     }
 
     fun sendEnterKey() = sendWifiKey(RemoteAction.OK, TvKeyCode.ENTER)
     fun sendBackspaceKey() = sendWifiKey(RemoteAction.BACK, TvKeyCode.DEL)
+    fun sendDeleteKey() = sendWifiKey(RemoteAction.BACK, TvKeyCode.FORWARD_DEL)
     fun openSearchOnTv() = sendWifiKey(RemoteAction.VOICE_SEARCH, TvKeyCode.SEARCH)
 
     fun saveTldrPackage(packageName: String) {
@@ -345,30 +412,29 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         _remoteFeedback.value = "Voice search cancelled."
     }
 
+    fun dismissVoicePreview() {
+        _pendingVoiceQuery.value = null
+    }
+
+    fun confirmVoiceSearchYouTube(editedText: String) {
+        _pendingVoiceQuery.value = null
+        searchOnYouTube(editedText)
+    }
+
+    fun confirmVoiceSendToTvInput(editedText: String) {
+        _pendingVoiceQuery.value = null
+        val parsed = com.lumio.tvremote.wifi.VoiceQueryParser.parse(editedText)
+        val cleanQuery = when (parsed) {
+            is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.YouTubeSearch -> parsed.query
+            is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.GeneralSearch -> parsed.query
+        }
+        sendTextToTv(cleanQuery, submitEnter = true)
+    }
+
     private fun handleRecognizedVoiceQuery(spoken: String) {
         _voicePartialText.value = ""
-        _remoteFeedback.value = "Heard: \"$spoken\""
-        viewModelScope.launch {
-            if (!wifiController.isImeFieldFocused()) {
-                wifiController.sendKey(TvKeyCode.SEARCH)
-                delay(700L)
-            }
-            val result = wifiController.sendText(spoken)
-            if (result.isSuccess) {
-                delay(150L)
-                wifiController.sendKey(TvKeyCode.ENTER)
-                _remoteFeedback.value = "Searched TV for: \"$spoken\""
-                healthMonitor.recordSuccessfulCommand("Voice: $spoken")
-            } else {
-                _remoteFeedback.value = "Heard \"$spoken\", but TV did not expose an active search box. Use the Keyboard tab to send it."
-                healthMonitor.addLog(
-                    DiagnosticSeverity.WARN,
-                    "VoiceSearch",
-                    "Recognized text but no focused TV IME field",
-                    "Did not fake success",
-                )
-            }
-        }
+        _pendingVoiceQuery.value = spoken
+        _remoteFeedback.value = "Recognized: \"$spoken\" — edit or tap Search on TV."
     }
 
     private fun mapActionToTvKey(action: RemoteAction): TvKeyCode? = when (action) {

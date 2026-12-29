@@ -197,10 +197,18 @@ class WifiRemoteController(context: Context) {
 
     suspend fun launchAppLink(appLink: String): Result<Unit> = v2Client.launchAppLink(appLink)
 
-    suspend fun sendText(text: String, replaceExisting: Boolean = false): Result<Unit> =
-        v2Client.sendText(text, replaceExisting)
+    suspend fun sendText(
+        text: String,
+        replaceExisting: Boolean = false,
+    ): Result<AndroidTvV2Client.TextDeliveryResult> = v2Client.sendText(text, replaceExisting)
+
+    suspend fun sendTextViaKeyFallback(text: String): Result<AndroidTvV2Client.TextDeliveryResult> =
+        v2Client.sendTextViaKeyFallback(text)
+
+    suspend fun clearFocusedText(): Result<String> = v2Client.clearFocusedText()
 
     fun isImeFieldFocused(): Boolean = v2Client.isImeFieldFocused()
+    fun hasImeCounter(): Boolean = v2Client.hasImeCounter()
 
     fun forgetPairing() {
         v2Client.closeAll()
