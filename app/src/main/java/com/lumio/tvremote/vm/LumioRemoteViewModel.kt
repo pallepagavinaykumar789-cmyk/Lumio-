@@ -48,7 +48,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _hapticStrength = MutableStateFlow(loadHapticStrength())
     val hapticStrength: StateFlow<HapticStrength> = _hapticStrength.asStateFlow()
 
-    private val _tldrPackageName = MutableStateFlow(prefs.getString("tldr_package_name", "").orEmpty())
+    private val _tldrPackageName = MutableStateFlow(
+        prefs.getString("tldr_package_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_TLDR_PACKAGE,
+    )
     val tldrPackageName: StateFlow<String> = _tldrPackageName.asStateFlow()
 
     private val _voiceListening = MutableStateFlow(false)
@@ -252,13 +254,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
             RemoteAction.SHORTCUT_PRIME -> launchWifiAppLink("https://www.primevideo.com", "Prime Video")
             RemoteAction.SHORTCUT_TLDR -> {
-                val pkg = _tldrPackageName.value.trim()
-                if (pkg.isEmpty()) {
-                    _remoteFeedback.value = "TLDR not configured yet. Open TLDR on TV while connected, then tap Apps → Save as TLDR."
-                } else {
-                    val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
-                    launchWifiAppLink(link, "TLDR ($pkg)")
-                }
+                val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
+                launchWifiAppLink(link, "TLDR ($pkg)")
             }
             RemoteAction.VOICE_SEARCH -> sendWifiKey(action, TvKeyCode.SEARCH)
             else -> {
@@ -319,10 +317,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     fun openSearchOnTv() = sendWifiKey(RemoteAction.VOICE_SEARCH, TvKeyCode.SEARCH)
 
     fun saveTldrPackage(packageName: String) {
-        val cleaned = packageName.trim()
+        val cleaned = packageName.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
         _tldrPackageName.value = cleaned
         prefs.edit().putString("tldr_package_name", cleaned).apply()
-        _remoteFeedback.value = if (cleaned.isEmpty()) "TLDR target cleared." else "Saved TLDR target: $cleaned"
+        _remoteFeedback.value = "Saved TLDR target: $cleaned"
     }
 
     fun onVoicePermissionResult(granted: Boolean) {
@@ -559,4 +557,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         DeviceTestCase(14, "Dark / Light / System theme switch", "UI"),
         DeviceTestCase(15, "Connection error logging (no crash)", "Stability"),
     )
+
+    companion object {
+        const val DEFAULT_TLDR_PACKAGE = "ai.lumiolabs.tldr"
+    }
 }

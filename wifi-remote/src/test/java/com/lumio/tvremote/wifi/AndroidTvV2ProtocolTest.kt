@@ -75,4 +75,15 @@ class AndroidTvV2ProtocolTest {
         val imeObj = ProtobufLite.getMessage(edit, 2)!!
         assertEquals("inception", ProtobufLite.getString(imeObj, 3))
     }
+
+    @Test
+    fun tldrAppLinkLaunch_encodesConfirmedPackage() {
+        val link = "market://launch?id=ai.lumiolabs.tldr"
+        val frame = AndroidTvV2Client.buildRemoteAppLinkLaunch(link)
+        val body = ProtobufLite.getMessage(
+            ProtobufLite.decode(ProtobufLite.readDelimitedFrame(ByteArrayInputStream(frame))!!),
+            90,
+        )!!
+        assertEquals(link, ProtobufLite.getString(body, 1))
+    }
 }

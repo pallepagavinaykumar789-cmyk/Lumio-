@@ -12,8 +12,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5.0-physical-lumio-remote"
+        versionCode = 6
+        versionName = "0.5.1-tldr-package"
 
         vectorDrawables {
             useSupportLibrary = true
