@@ -1,54 +1,51 @@
 package com.lumio.tvremote.ui
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.Dialpad
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Input
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,10 +57,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumio.tvremote.core.RemoteAction
 import com.lumio.tvremote.ui.theme.LumioGreen
 import com.lumio.tvremote.ui.theme.LumioGrey
@@ -73,7 +77,22 @@ import com.lumio.tvremote.util.HapticStrength
 import com.lumio.tvremote.util.RemoteHaptics
 import com.lumio.tvremote.wifi.AndroidTvV2Client
 
-@OptIn(ExperimentalLayoutApi::class)
+// Physical Lumio remote material palette
+private val RemoteBodyTop = Color(0xFF343942)
+private val RemoteBodyBottom = Color(0xFF1F2329)
+private val RemoteBodyEdge = Color(0xFF454C57)
+private val PhysicalButtonBlack = Color(0xFF0E1014)
+private val PhysicalButtonEdge = Color(0xFF2F353F)
+private val NavRingLight = Color(0xFFD5DAE2)
+private val NavRingShadow = Color(0xFFB3BAC5)
+private val NavArrowDark = Color(0xFF1D2229)
+private val LiveTvBlueTop = Color(0xFF2580FF)
+private val LiveTvBlueBottom = Color(0xFF0D5BD9)
+private val PrimeBlue = Color(0xFF00A8E1)
+private val NetflixRed = Color(0xFFE50914)
+private val YouTubeRed = Color(0xFFFF0000)
+private val LumioAmber = Color(0xFFFFB800)
+
 @Composable
 fun RemoteScreen(
     controlConnected: Boolean,
@@ -95,7 +114,6 @@ fun RemoteScreen(
     onCancelVoiceSearch: () -> Unit,
 ) {
     val view = LocalView.current
-    var showKeypad by remember { mutableStateOf(false) }
     var showTldrDialog by remember { mutableStateOf(false) }
     var tldrInput by remember(tldrPackageName) { mutableStateOf(tldrPackageName) }
 
@@ -110,11 +128,11 @@ fun RemoteScreen(
         pairedHost.isNotBlank() -> LumioRed
         else -> LumioGrey
     }
-    val statusText = when {
-        controlConnected -> "Connected • ${pairedName.ifBlank { pairedHost }}"
+    val statusLabel = when {
+        controlConnected -> pairedName.ifBlank { pairedHost }
         isReconnecting -> "Reconnecting…"
-        pairedHost.isNotBlank() -> "Disconnected — tap to retry"
-        else -> "Not paired — tap Settings"
+        pairedHost.isNotBlank() -> "Offline • Tap"
+        else -> "Not paired"
     }
 
     if (isVoiceListening) {
@@ -165,319 +183,497 @@ fun RemoteScreen(
         )
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        // Top section: Branding, TV name, Settings, Power
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        // Realistic dark charcoal vertical remote body
+        Box(
+            modifier = Modifier
+                .widthIn(max = 336.dp)
+                .fillMaxWidth()
+                .shadow(elevation = 16.dp, shape = RoundedCornerShape(44.dp))
+                .clip(RoundedCornerShape(44.dp))
+                .background(Brush.verticalGradient(listOf(RemoteBodyTop, RemoteBodyBottom)))
+                .padding(1.5.dp),
         ) {
-            Column {
-                Text("Lumio TV Remote", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Text(
-                    if (pairedHost.isNotBlank()) pairedHost else "Wi-Fi Remote",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    RemoteHaptics.triggerTap(view, hapticStrength)
-                    onOpenSettings()
-                }) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
-                }
-                Surface(
-                    onClick = { send(RemoteAction.POWER) },
-                    shape = CircleShape,
-                    color = LumioRed.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, LumioRed),
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Power", tint = LumioRed)
-                    }
-                }
-            }
-        }
-
-        // Connection status pill (tap retries quietly; never spams pairing screen)
-        Surface(
-            onClick = {
-                if (!controlConnected && pairedHost.isNotBlank()) {
-                    RemoteHaptics.triggerTap(view, hapticStrength)
-                    onRetryConnect()
-                } else if (pairedHost.isBlank()) {
-                    onOpenSettings()
-                }
-            },
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, statusColor),
-            shape = RoundedCornerShape(24.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Box(modifier = Modifier.size(9.dp).background(statusColor, CircleShape))
-                Spacer(Modifier.width(8.dp))
-                Text(statusText, style = MaterialTheme.typography.bodyMedium, color = statusColor, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        Text(
-            feedback + (if (volumeState != null && volumeState.max > 0) " • Vol ${volumeState.level}/${volumeState.max}${if (volumeState.muted) " (Muted)" else ""}" else ""),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        // Google TV-style Large Circular Navigation Pad
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outline),
-            shadowElevation = 2.dp,
-            modifier = Modifier.size(236.dp),
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                IconButton(
-                    onClick = { send(RemoteAction.UP) },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp).size(58.dp),
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Up", modifier = Modifier.size(34.dp))
-                }
-                IconButton(
-                    onClick = { send(RemoteAction.DOWN) },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).size(58.dp),
-                ) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down", modifier = Modifier.size(34.dp))
-                }
-                IconButton(
-                    onClick = { send(RemoteAction.LEFT) },
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(58.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Left", modifier = Modifier.size(34.dp))
-                }
-                IconButton(
-                    onClick = { send(RemoteAction.RIGHT) },
-                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).size(58.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Right", modifier = Modifier.size(34.dp))
-                }
-                Surface(
-                    onClick = { send(RemoteAction.OK) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.align(Alignment.Center).size(78.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("OK", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-
-        // Back / Home / Menu / Input
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilledTonalButton(onClick = { send(RemoteAction.BACK) }) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Back")
-            }
-            FilledTonalButton(onClick = { send(RemoteAction.HOME) }) {
-                Icon(Icons.Rounded.Home, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Home")
-            }
-            FilledTonalButton(onClick = { send(RemoteAction.MENU) }) {
-                Icon(Icons.Rounded.Menu, contentDescription = null)
-                Spacer(Modifier.width(4.dp))
-                Text("Menu")
-            }
-            FilledTonalButton(onClick = { send(RemoteAction.INPUT) }) {
-                Text("Input")
-            }
-        }
-
-        // Volume Rocker + Mute / Keyboard / Voice Search + Channel Rocker
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RemoteRocker("VOL", { send(RemoteAction.VOLUME_UP) }, { send(RemoteAction.VOLUME_DOWN) })
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = { send(RemoteAction.MUTE) },
-                        modifier = Modifier.size(54.dp),
-                        shape = CircleShape,
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.VolumeOff, contentDescription = "Mute")
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            RemoteHaptics.triggerTap(view, hapticStrength)
-                            onOpenKeyboard()
-                        },
-                        modifier = Modifier.size(54.dp),
-                        shape = CircleShape,
-                    ) {
-                        Icon(Icons.Rounded.Keyboard, contentDescription = "Keyboard")
-                    }
-                }
-                Button(
-                    onClick = {
-                        RemoteHaptics.triggerTap(view, hapticStrength)
-                        onRequestVoiceSearch()
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Voice Search")
-                }
-                OutlinedButton(onClick = { showKeypad = !showKeypad }) {
-                    Icon(Icons.Rounded.Dialpad, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (showKeypad) "Hide 0–9" else "0–9")
-                }
-            }
-            RemoteRocker("CH", { send(RemoteAction.CHANNEL_UP) }, { send(RemoteAction.CHANNEL_DOWN) })
-        }
-
-        AnimatedVisibility(visible = showKeypad) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                shape = RoundedCornerShape(16.dp),
+            Surface(
+                shape = RoundedCornerShape(43.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, RemoteBodyEdge.copy(alpha = 0.65f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                val rows = listOf(
-                    listOf(RemoteAction.DIGIT_1, RemoteAction.DIGIT_2, RemoteAction.DIGIT_3),
-                    listOf(RemoteAction.DIGIT_4, RemoteAction.DIGIT_5, RemoteAction.DIGIT_6),
-                    listOf(RemoteAction.DIGIT_7, RemoteAction.DIGIT_8, RemoteAction.DIGIT_9),
-                    listOf(RemoteAction.DIGIT_0),
-                )
                 Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    rows.forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { digit ->
-                                FilledTonalButton(
-                                    onClick = { send(digit) },
-                                    modifier = Modifier.width(78.dp).height(46.dp),
+                    // ROW 1: Power (left) | Small Status LEDs (center) | Mute (right)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = "Power",
+                            size = 54.dp,
+                            iconTint = LumioRed,
+                            onClick = { send(RemoteAction.POWER) },
+                        )
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (!controlConnected && pairedHost.isNotBlank()) {
+                                        RemoteHaptics.triggerTap(view, hapticStrength)
+                                        onRetryConnect()
+                                    } else if (pairedHost.isBlank()) {
+                                        onOpenSettings()
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.size(8.dp).background(statusColor, CircleShape))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(
+                                            if (controlConnected) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.2f),
+                                            CircleShape,
+                                        ),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(
+                                            if (isVoiceListening) LumioAmber else Color.White.copy(alpha = 0.2f),
+                                            CircleShape,
+                                        ),
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                statusLabel,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                            )
+                        }
+
+                        PhysicalRoundButton(
+                            icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "Mute",
+                            size = 54.dp,
+                            onClick = { send(RemoteAction.MUTE) },
+                        )
+                    }
+
+                    // ROW 2: Profile (left) | Mic / Voice Search (center) | Settings (right)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.Person,
+                            contentDescription = "Profile",
+                            size = 50.dp,
+                            onClick = { send(RemoteAction.PROFILE) },
+                        )
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.Mic,
+                            contentDescription = "Voice Search",
+                            size = 58.dp,
+                            borderColor = if (isVoiceListening) LumioAmber else PhysicalButtonEdge,
+                            iconTint = if (isVoiceListening) LumioAmber else Color.White,
+                            onClick = {
+                                RemoteHaptics.triggerTap(view, hapticStrength)
+                                onRequestVoiceSearch()
+                            },
+                        )
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "TV Settings",
+                            size = 50.dp,
+                            onClick = { send(RemoteAction.SETTINGS) },
+                        )
+                    }
+
+                    // SECTION 3: Light grey circular navigation ring + Black central OK button
+                    Box(
+                        modifier = Modifier
+                            .size(214.dp)
+                            .shadow(10.dp, CircleShape)
+                            .clip(CircleShape)
+                            .background(Brush.verticalGradient(listOf(NavRingLight, NavRingShadow))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        IconButton(
+                            onClick = { send(RemoteAction.UP) },
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(56.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Up", tint = NavArrowDark, modifier = Modifier.size(34.dp))
+                        }
+                        IconButton(
+                            onClick = { send(RemoteAction.DOWN) },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp).size(56.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Down", tint = NavArrowDark, modifier = Modifier.size(34.dp))
+                        }
+                        IconButton(
+                            onClick = { send(RemoteAction.LEFT) },
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 6.dp).size(56.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "Left", tint = NavArrowDark, modifier = Modifier.size(34.dp))
+                        }
+                        IconButton(
+                            onClick = { send(RemoteAction.RIGHT) },
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp).size(56.dp),
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = "Right", tint = NavArrowDark, modifier = Modifier.size(34.dp))
+                        }
+
+                        // Large black central OK button
+                        Surface(
+                            onClick = { send(RemoteAction.OK) },
+                            shape = CircleShape,
+                            color = PhysicalButtonBlack,
+                            border = BorderStroke(1.5.dp, Color(0xFF3E4552)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.size(86.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("OK", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            }
+                        }
+                    }
+
+                    // ROW 4: Back (left) | Home (center) | TV (right)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PhysicalRoundButton(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            size = 54.dp,
+                            onClick = { send(RemoteAction.BACK) },
+                        )
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.Home,
+                            contentDescription = "Home",
+                            size = 58.dp,
+                            onClick = { send(RemoteAction.HOME) },
+                        )
+                        PhysicalRoundButton(
+                            icon = Icons.Rounded.Tv,
+                            contentDescription = "TV",
+                            size = 54.dp,
+                            onClick = { send(RemoteAction.TV_MODE) },
+                        )
+                    }
+
+                    // ROW 5: Wide Blue Live TV Button
+                    Surface(
+                        onClick = { send(RemoteAction.LIVE_TV) },
+                        shape = RoundedCornerShape(26.dp),
+                        color = Color.Transparent,
+                        shadowElevation = 5.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(Brush.verticalGradient(listOf(LiveTvBlueTop, LiveTvBlueBottom))),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            Icon(Icons.Rounded.LiveTv, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("LIVE TV", color = Color.White, fontWeight = FontWeight.Bold, letterSpacing = 1.sp, fontSize = 14.sp)
+                        }
+                    }
+
+                    // ROW 6: Vertical VOL rocker (left) | Menu (center) | Vertical CH rocker (right)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PhysicalVerticalRocker(
+                            label = "VOL",
+                            onUp = { send(RemoteAction.VOLUME_UP) },
+                            onDown = { send(RemoteAction.VOLUME_DOWN) },
+                        )
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            PhysicalRoundButton(
+                                icon = Icons.Rounded.Menu,
+                                contentDescription = "Menu",
+                                size = 56.dp,
+                                onClick = { send(RemoteAction.MENU) },
+                            )
+                            if (volumeState != null && volumeState.max > 0) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    if (volumeState.muted) "MUTE" else "VOL ${volumeState.level}",
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+
+                        PhysicalVerticalRocker(
+                            label = "CH",
+                            onUp = { send(RemoteAction.CHANNEL_UP) },
+                            onDown = { send(RemoteAction.CHANNEL_DOWN) },
+                        )
+                    }
+
+                    // ROWS 7 & 8: App Shortcuts (2x2 grid)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            AppShortcutPill(
+                                text = "NETFLIX",
+                                background = Color(0xFF0A0B0E),
+                                textColor = NetflixRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = { send(RemoteAction.SHORTCUT_NETFLIX) },
+                            )
+                            AppShortcutPill(
+                                text = "YouTube",
+                                background = Color(0xFFF6F7F9),
+                                textColor = YouTubeRed,
+                                modifier = Modifier.weight(1f),
+                                onClick = { send(RemoteAction.SHORTCUT_YOUTUBE) },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            AppShortcutPill(
+                                text = "prime video",
+                                background = PrimeBlue,
+                                textColor = Color.White,
+                                modifier = Modifier.weight(1f),
+                                onClick = { send(RemoteAction.SHORTCUT_PRIME) },
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                AppShortcutPill(
+                                    text = "TLDR",
+                                    background = Color(0xFF151820),
+                                    textColor = LumioAmber,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { send(RemoteAction.SHORTCUT_TLDR) },
+                                )
+                                IconButton(
+                                    onClick = { showTldrDialog = true },
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .size(30.dp),
                                 ) {
-                                    Text(digit.label, fontWeight = FontWeight.Bold)
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Configure TLDR",
+                                        tint = Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(14.dp),
+                                    )
                                 }
                             }
                         }
                     }
+
+                    // ROW 9: Bottom shortcut row (Assistant/Voice | Input | Keyboard)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            PhysicalRoundButton(
+                                icon = Icons.Rounded.Mic,
+                                contentDescription = "Assistant",
+                                size = 48.dp,
+                                onClick = {
+                                    RemoteHaptics.triggerTap(view, hapticStrength)
+                                    onRequestVoiceSearch()
+                                },
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text("Assistant", color = Color.White.copy(alpha = 0.6f), fontSize = 9.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            PhysicalRoundButton(
+                                icon = Icons.Rounded.Input,
+                                contentDescription = "Input Source",
+                                size = 48.dp,
+                                onClick = { send(RemoteAction.INPUT) },
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text("Input", color = Color.White.copy(alpha = 0.6f), fontSize = 9.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            PhysicalRoundButton(
+                                icon = Icons.Rounded.Keyboard,
+                                contentDescription = "Keyboard",
+                                size = 48.dp,
+                                onClick = {
+                                    RemoteHaptics.triggerTap(view, hapticStrength)
+                                    onOpenKeyboard()
+                                },
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text("Keyboard", color = Color.White.copy(alpha = 0.6f), fontSize = 9.sp)
+                        }
+                    }
+
+                    // Subtle feedback line
+                    Text(
+                        feedback,
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                    )
+
+                    // Lumio Branding at bottom of physical remote
+                    Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 14.dp, y = (-4).dp)
+                                .width(14.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(LumioAmber),
+                        )
+                        Text(
+                            "Lumio",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.5.sp,
+                        )
+                    }
                 }
             }
         }
-
-        // Media Controls
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-            ) {
-                IconButton(onClick = { send(RemoteAction.REWIND) }) {
-                    Icon(Icons.Rounded.FastRewind, contentDescription = "Rewind")
-                }
-                IconButton(onClick = { send(RemoteAction.PLAY_PAUSE) }) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play/Pause")
-                }
-                IconButton(onClick = { send(RemoteAction.STOP) }) {
-                    Icon(Icons.Rounded.Stop, contentDescription = "Stop")
-                }
-                IconButton(onClick = { send(RemoteAction.FAST_FORWARD) }) {
-                    Icon(Icons.Rounded.FastForward, contentDescription = "Fast Forward")
-                }
-            }
-        }
-
-        // TV App Shortcuts Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(
-                onClick = { send(RemoteAction.SHORTCUT_NETFLIX) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE50914)),
-                modifier = Modifier.weight(1f).height(46.dp),
-            ) { Text("Netflix", color = Color.White, fontWeight = FontWeight.Bold) }
-            Button(
-                onClick = { send(RemoteAction.SHORTCUT_YOUTUBE) },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF0000)),
-                modifier = Modifier.weight(1f).height(46.dp),
-            ) { Text("YouTube", color = Color.White, fontWeight = FontWeight.Bold) }
-            FilledTonalButton(
-                onClick = { send(RemoteAction.SHORTCUT_TLDR) },
-                modifier = Modifier.weight(1f).height(46.dp),
-            ) {
-                Text(if (tldrPackageName.isBlank()) "TLDR" else "TLDR", fontWeight = FontWeight.Bold)
-            }
-            IconButton(onClick = { showTldrDialog = true }) {
-                Icon(Icons.Rounded.Edit, contentDescription = "Configure TLDR")
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun RemoteRocker(
-    title: String,
+private fun PhysicalRoundButton(
+    icon: ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconTint: Color = Color.White,
+    borderColor: Color = PhysicalButtonEdge,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = PhysicalButtonBlack,
+        border = BorderStroke(1.dp, borderColor),
+        shadowElevation = 5.dp,
+        modifier = Modifier.size(size),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription, tint = iconTint, modifier = Modifier.size(size * 0.44f))
+        }
+    }
+}
+
+@Composable
+private fun PhysicalVerticalRocker(
+    label: String,
     onUp: () -> Unit,
     onDown: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(36.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.width(68.dp),
+        shape = RoundedCornerShape(32.dp),
+        color = PhysicalButtonBlack,
+        border = BorderStroke(1.dp, PhysicalButtonEdge),
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .width(64.dp)
+            .height(144.dp),
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 8.dp),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            IconButton(onClick = onUp) {
-                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "$title up")
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clickable(onClick = onUp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "$label up", tint = Color.White, modifier = Modifier.size(24.dp))
             }
-            Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            IconButton(onClick = onDown) {
-                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "$title down")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(horizontal = 12.dp))
+                Text(
+                    label,
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                HorizontalDivider(color = Color.White.copy(alpha = 0.12f), modifier = Modifier.padding(horizontal = 12.dp))
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clickable(onClick = onDown),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.Remove, contentDescription = "$label down", tint = Color.White, modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppShortcutPill(
+    text: String,
+    background: Color,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = background,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 4.dp,
+        modifier = modifier.height(46.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text,
+                color = textColor,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                letterSpacing = 0.4.sp,
+            )
         }
     }
 }

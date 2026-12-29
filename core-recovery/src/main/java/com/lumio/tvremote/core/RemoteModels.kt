@@ -23,6 +23,9 @@ enum class RemoteAction(
     OK("OK"),
     BACK("Back"),
     HOME("Home"),
+    PROFILE("Profile"),
+    LIVE_TV("Live TV"),
+    TV_MODE("TV"),
     SETTINGS("Settings"),
     MENU("Menu"),
     VOLUME_UP("Volume Up"),
@@ -47,6 +50,7 @@ enum class RemoteAction(
     DIGIT_9("9"),
     SHORTCUT_YOUTUBE("YouTube"),
     SHORTCUT_NETFLIX("Netflix"),
+    SHORTCUT_PRIME("Prime Video"),
     SHORTCUT_TLDR("TLDR"),
     VOICE_SEARCH("Voice Search"),
 }

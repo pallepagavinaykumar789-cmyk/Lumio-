@@ -250,6 +250,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         when (action) {
             RemoteAction.SHORTCUT_NETFLIX -> launchWifiAppLink("https://www.netflix.com/title/80018499", "Netflix")
             RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
+            RemoteAction.SHORTCUT_PRIME -> launchWifiAppLink("https://www.primevideo.com", "Prime Video")
             RemoteAction.SHORTCUT_TLDR -> {
                 val pkg = _tldrPackageName.value.trim()
                 if (pkg.isEmpty()) {
@@ -381,6 +382,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         RemoteAction.OK -> TvKeyCode.DPAD_CENTER
         RemoteAction.BACK -> TvKeyCode.BACK
         RemoteAction.HOME -> TvKeyCode.HOME
+        RemoteAction.PROFILE -> TvKeyCode.PROFILE_SWITCH
+        RemoteAction.LIVE_TV -> TvKeyCode.GUIDE
+        RemoteAction.TV_MODE -> TvKeyCode.TV
         RemoteAction.SETTINGS -> TvKeyCode.SETTINGS
         RemoteAction.MENU -> TvKeyCode.MENU
         RemoteAction.VOLUME_UP -> TvKeyCode.VOLUME_UP

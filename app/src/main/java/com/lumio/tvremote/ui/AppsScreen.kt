@@ -91,14 +91,26 @@ fun AppsScreen(
                         Text("YouTube", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
-                FilledTonalButton(
-                    onClick = { tap(RemoteAction.SHORTCUT_TLDR) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        if (tldrPackageName.isBlank()) "TLDR (Not Configured)" else "Open TLDR",
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Button(
+                        onClick = { tap(RemoteAction.SHORTCUT_PRIME) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00A8E1)),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text("Prime Video", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    FilledTonalButton(
+                        onClick = { tap(RemoteAction.SHORTCUT_TLDR) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                    ) {
+                        Text(
+                            if (tldrPackageName.isBlank()) "TLDR (Setup)" else "Open TLDR",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
                 Text(
                     "Note: Google TV Remote V2 uses app deep links (netflix:// / youtube.com) and cannot list all installed TV apps automatically.",
