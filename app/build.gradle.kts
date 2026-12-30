@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "0.11.0-tv-voice-streaming"
+        versionCode = 16
+        versionName = "0.12.0-2d-animated-remote-ui"
 
         vectorDrawables {
             useSupportLibrary = true
