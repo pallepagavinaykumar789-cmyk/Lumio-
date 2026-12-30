@@ -1,7 +1,9 @@
 package com.lumio.tvremote.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -26,13 +30,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lumio.tvremote.ui.theme.LumioAccent
 import com.lumio.tvremote.ui.theme.LumioBorder
 import com.lumio.tvremote.ui.theme.LumioGreen
+import com.lumio.tvremote.ui.theme.LumioGrey
 import com.lumio.tvremote.ui.theme.LumioRed
 import com.lumio.tvremote.ui.theme.LumioSurface
 import com.lumio.tvremote.ui.theme.LumioSurfaceElevated
@@ -61,8 +66,25 @@ fun WifiConnectScreen(
     onReconnectControl: () -> Unit,
     onForgetPairing: () -> Unit,
 ) {
-    var manualIp by remember(pairedHost) { mutableStateOf(pairedHost) }
+    var selectedHost by remember(pairedHost, discoveredTvs) {
+        mutableStateOf(
+            discoveredTvs.firstOrNull { it.isLumioMatch }?.host
+                ?: discoveredTvs.firstOrNull()?.host
+                ?: pairedHost,
+        )
+    }
     var pinInput by remember { mutableStateOf("") }
+
+    val statusColor = when {
+        controlConnected -> LumioGreen
+        pairingState is PairingState.Probing || pairingState is PairingState.PinRequired -> LumioYellow
+        else -> LumioGrey
+    }
+    val statusLabel = when {
+        controlConnected -> "Online"
+        pairingState is PairingState.Probing || pairingState is PairingState.PinRequired -> "Connecting"
+        else -> "Offline"
+    }
 
     Column(
         modifier = Modifier
@@ -71,14 +93,31 @@ fun WifiConnectScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Wi-Fi Control (V2)", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Wi-Fi Control", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .background(statusColor, CircleShape),
+                )
+                Text(statusLabel, color = statusColor, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            }
+        }
         Text(
-            "Android TV Remote Protocol V2 uses mutual TLS + Protobuf: port 6467 (pairing) and port 6466 (remote control).",
+            "Automatically finds and connects to your Lumio TV on the same Wi-Fi network.",
             style = MaterialTheme.typography.bodySmall,
             color = LumioTextSecondary,
         )
 
-        // Discovery Card
+        // Automatic Discovery Card (no Manual IP Probe!)
         Card(
             colors = CardDefaults.cardColors(containerColor = LumioSurface),
             border = BorderStroke(1.dp, LumioBorder),
@@ -88,7 +127,7 @@ fun WifiConnectScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Automatic TV Discovery", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Discovered TVs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = onStartDiscovery,
@@ -109,32 +148,43 @@ fun WifiConnectScreen(
                 }
                 if (discoveredTvs.isEmpty()) {
                     Text(
-                        "No Android TV V2 devices discovered yet.",
+                        "No Lumio / Android TV devices found yet. Make sure the TV is ON and on the same Wi-Fi.",
                         color = LumioTextSecondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
                     discoveredTvs.forEach { tv ->
+                        val isSelected = selectedHost == tv.host
                         Surface(
                             onClick = {
-                                manualIp = tv.host
-                                onProbeHost(tv.host)
+                                selectedHost = tv.host
+                                onStartPairing(tv.host)
                             },
                             color = LumioSurfaceElevated,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (tv.isLumioMatch) LumioGreen else LumioBorder),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, if (isSelected || tv.isLumioMatch) LumioGreen else LumioBorder),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    tv.serviceName + if (tv.isLumioMatch) " (Lumio Match)" else "",
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "${tv.host}:${tv.port} • ${tv.serviceType}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = LumioTextSecondary,
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        tv.serviceName.ifBlank { "Android TV" },
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        if (tv.isLumioMatch) "Lumio TV • Tap to connect" else "Tap to connect",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = LumioTextSecondary,
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(if (controlConnected && isSelected) LumioGreen else LumioGrey, CircleShape),
                                 )
                             }
                         }
@@ -143,57 +193,7 @@ fun WifiConnectScreen(
             }
         }
 
-        // Manual IP Probe Card
-        Card(
-            colors = CardDefaults.cardColors(containerColor = LumioSurface),
-            border = BorderStroke(1.dp, LumioBorder),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text("Manual IP Probe", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(
-                    value = manualIp,
-                    onValueChange = { manualIp = it },
-                    label = { Text("Lumio Vision 9 IP Address (e.g., 192.168.1.133)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { onProbeHost(manualIp) },
-                    enabled = manualIp.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Probe Ports 6466 / 6467")
-                }
-
-                if (lastProbe != null) {
-                    Surface(
-                        color = LumioSurfaceElevated,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, LumioBorder),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Host: ${lastProbe.host}", fontFamily = FontFamily.Monospace)
-                            Text(
-                                "Port 6467 (Pairing): ${if (lastProbe.pairingPort6467Reachable) "OPEN" else "CLOSED"}",
-                                color = if (lastProbe.pairingPort6467Reachable) LumioGreen else LumioRed,
-                            )
-                            Text(
-                                "Port 6466 (Control): ${if (lastProbe.remotePort6466Reachable) "OPEN" else "CLOSED"}",
-                                color = if (lastProbe.remotePort6466Reachable) LumioGreen else LumioRed,
-                            )
-                            Text(lastProbe.detail, style = MaterialTheme.typography.bodySmall, color = LumioTextSecondary)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Real Secure Pairing Card
+        // Secure Pairing Card
         Card(
             colors = CardDefaults.cardColors(containerColor = LumioSurface),
             border = BorderStroke(1.dp, if (controlConnected) LumioGreen else LumioBorder),
@@ -203,31 +203,27 @@ fun WifiConnectScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Secure Pairing (V2 TLS)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "State: ${pairingState::class.simpleName}" +
-                        if (controlConnected) " • Control CONNECTED (6466)" else "",
-                    color = when {
-                        controlConnected -> LumioGreen
-                        pairingState is PairingState.Paired -> LumioGreen
-                        pairingState is PairingState.Error -> LumioRed
-                        pairingState is PairingState.Idle -> LumioTextSecondary
-                        else -> LumioYellow
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text("Pairing & Connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
-                Button(
-                    onClick = { onStartPairing(manualIp.ifBlank { lastProbe?.host.orEmpty() }) },
-                    enabled = manualIp.isNotBlank() || !lastProbe?.host.isNullOrBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = LumioAccent),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        "Start Pairing (Show PIN on TV)",
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                if (pairingState is PairingState.Error) {
+                    Surface(
+                        color = LumioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, LumioRed),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(pairingState.reason, color = LumioRed, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Quick checks: keep the TV awake (not standby), turn off VPN/Private DNS on your phone, and make sure both devices are on the same main Wi-Fi (not Guest Wi-Fi).",
+                                color = LumioTextSecondary,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
                 }
 
                 if (pairingState is PairingState.PinRequired) {
@@ -243,21 +239,30 @@ fun WifiConnectScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it.filter { ch -> ch.isLetterOrDigit() }.take(6).uppercase() },
+                        label = { Text("6-character Hex PIN from TV") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = { onSubmitPin(pinInput) },
+                        enabled = pinInput.length == 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Verify PIN & Pair")
+                    }
                 }
 
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = { pinInput = it.filter { ch -> ch.isLetterOrDigit() }.take(6).uppercase() },
-                    label = { Text("6-character Hex PIN from TV") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = { onSubmitPin(pinInput) },
-                    enabled = pinInput.length == 6,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Verify PIN & Pair")
+                if (!controlConnected && selectedHost.isNotBlank() && pairingState !is PairingState.PinRequired) {
+                    Button(
+                        onClick = { onStartPairing(selectedHost) },
+                        colors = ButtonDefaults.buttonColors(containerColor = LumioAccent),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Connect to TV", fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
                 if (pairedHost.isNotBlank()) {
@@ -272,9 +277,13 @@ fun WifiConnectScreen(
                 }
 
                 if (!lastProtocolEvent.isNullOrBlank()) {
-                    Text("Protocol: $lastProtocolEvent", style = MaterialTheme.typography.bodySmall, color = LumioGreen)
+                    Text(
+                        lastProtocolEvent,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (controlConnected) LumioGreen else LumioTextSecondary,
+                    )
                 }
-                if (feedback != null) {
+                if (feedback != null && feedback != (pairingState as? PairingState.Error)?.reason) {
                     Text(feedback, style = MaterialTheme.typography.bodySmall, color = LumioTextSecondary)
                 }
             }

@@ -1,5 +1,6 @@
 package com.lumio.tvremote.wifi
 
+import android.net.Network
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -10,7 +11,11 @@ import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
 /**
@@ -39,6 +44,9 @@ class AndroidTvV2Client(
     private var controlSocket: SSLSocket? = null
     private var controlOut: OutputStream? = null
     private var controlReaderJob: Job? = null
+
+    private val pairingInProgress = AtomicBoolean(false)
+    private val controlConnecting = AtomicBoolean(false)
 
     // Live IME counters maintained from TV events for RemoteImeBatchEdit
     @Volatile private var lastImeCounter: Long = 0L
@@ -76,17 +84,60 @@ class AndroidTvV2Client(
         val onRemoteError: (detail: String) -> Unit = {},
     )
 
-    suspend fun startPairing(host: String): Result<PairingStartResult> = withContext(Dispatchers.IO) {
-        closePairing()
-        val cleanHost = host.trim()
+    private fun openBoundTlsSocket(
+        sslCtx: javax.net.ssl.SSLContext,
+        host: String,
+        port: Int,
+        readTimeout: Int,
+        wifiNetwork: Network?,
+    ): SSLSocket {
+        val targetAddr = AndroidTvProtocolV2.resolvePreferredIpv4(host)
+        val rawSocket = Socket()
         try {
-            val sslCtx = SelfSignedCertHelper.createMutualTlsContext(identity)
-            val socket = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
-                soTimeout = readTimeoutMs
-                enabledProtocols = arrayOf("TLSv1.2")
+            rawSocket.tcpNoDelay = true
+            rawSocket.soTimeout = readTimeout
+            wifiNetwork?.bindSocket(rawSocket)
+            rawSocket.connect(InetSocketAddress(targetAddr, port), connectTimeoutMs)
+            val sslSocket = sslCtx.socketFactory.createSocket(rawSocket, targetAddr.hostAddress, port, true) as SSLSocket
+            sslSocket.soTimeout = readTimeout
+            sslSocket.enabledProtocols = arrayOf("TLSv1.2")
+            sslSocket.startHandshake()
+            return sslSocket
+        } catch (e: Exception) {
+            try {
+                rawSocket.close()
+            } catch (_: Exception) {
             }
-            socket.connect(InetSocketAddress(cleanHost, AndroidTvProtocolV2.PAIRING_PORT), connectTimeoutMs)
-            socket.startHandshake()
+            throw e
+        }
+    }
+
+    private fun classifyConnectionError(e: Throwable, host: String, port: Int): String = when (e) {
+        is SSLHandshakeException ->
+            "TLS handshake failed on $host:$port (${e.message ?: "certificate/protocol mismatch"}). Try unpairing and re-pairing."
+        is CertificateException ->
+            "TV certificate check failed on $host:$port (${e.message ?: "certificate changed"}). The TV may have been reset; try re-pairing."
+        else -> AndroidTvProtocolV2.classifySocketError(e, host, port)
+    }
+
+    suspend fun startPairing(
+        host: String,
+        wifiNetwork: Network? = null,
+    ): Result<PairingStartResult> = withContext(Dispatchers.IO) {
+        if (!pairingInProgress.compareAndSet(false, true)) {
+            return@withContext Result.failure(IllegalStateException("Pairing handshake already in progress."))
+        }
+        try {
+            closePairing()
+            val cleanHost = host.trim()
+            val sslCtx = SelfSignedCertHelper.createMutualTlsContext(identity)
+            val socket = openBoundTlsSocket(
+                sslCtx = sslCtx,
+                host = cleanHost,
+                port = AndroidTvProtocolV2.PAIRING_PORT,
+                readTimeout = readTimeoutMs,
+                wifiNetwork = wifiNetwork,
+            )
 
             val serverCert = socket.session.peerCertificates.firstOrNull() as? X509Certificate
                 ?: run {
@@ -139,7 +190,9 @@ class AndroidTvV2Client(
             )
         } catch (e: Exception) {
             closePairing()
-            Result.failure(Exception("TLS pairing failed on $cleanHost:6467 — ${e.message ?: e::class.java.simpleName}", e))
+            Result.failure(Exception(classifyConnectionError(e, host.trim(), AndroidTvProtocolV2.PAIRING_PORT), e))
+        } finally {
+            pairingInProgress.set(false)
         }
     }
 
@@ -181,7 +234,7 @@ class AndroidTvV2Client(
             Result.success(fingerprint)
         } catch (e: Exception) {
             closePairing()
-            Result.failure(Exception("PIN verification failed — ${e.message ?: e::class.java.simpleName}", e))
+            Result.failure(Exception(classifyConnectionError(e, host, AndroidTvProtocolV2.PAIRING_PORT), e))
         }
     }
 
@@ -189,17 +242,22 @@ class AndroidTvV2Client(
         host: String,
         pinnedServerSha256Hex: String?,
         callbacks: ControlCallbacks,
+        wifiNetwork: Network? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        closeControl()
-        val cleanHost = host.trim()
+        if (!controlConnecting.compareAndSet(false, true)) {
+            return@withContext Result.failure(IllegalStateException("Control connection already in progress."))
+        }
         try {
+            closeControl()
+            val cleanHost = host.trim()
             val sslCtx = SelfSignedCertHelper.createMutualTlsContext(identity, pinnedServerSha256Hex)
-            val socket = (sslCtx.socketFactory.createSocket() as SSLSocket).apply {
-                soTimeout = 0
-                enabledProtocols = arrayOf("TLSv1.2")
-            }
-            socket.connect(InetSocketAddress(cleanHost, AndroidTvProtocolV2.REMOTE_CONTROL_PORT), connectTimeoutMs)
-            socket.startHandshake()
+            val socket = openBoundTlsSocket(
+                sslCtx = sslCtx,
+                host = cleanHost,
+                port = AndroidTvProtocolV2.REMOTE_CONTROL_PORT,
+                readTimeout = 0,
+                wifiNetwork = wifiNetwork,
+            )
 
             val out = socket.outputStream
             val input = socket.inputStream
@@ -229,7 +287,7 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.8.0",
+                                        appVersion = "0.9.1",
                                     ),
                                 )
                                 configureSent = true
@@ -321,9 +379,9 @@ class AndroidTvV2Client(
             Result.success(Unit)
         } catch (e: Exception) {
             closeControl()
-            Result.failure(
-                Exception("Control connection failed on $cleanHost:6466 — ${e.message ?: e::class.java.simpleName}", e),
-            )
+            Result.failure(Exception(classifyConnectionError(e, host.trim(), AndroidTvProtocolV2.REMOTE_CONTROL_PORT), e))
+        } finally {
+            controlConnecting.set(false)
         }
     }
 

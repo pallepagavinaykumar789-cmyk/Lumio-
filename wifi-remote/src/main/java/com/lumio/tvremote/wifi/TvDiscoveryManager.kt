@@ -3,21 +3,34 @@ package com.lumio.tvremote.wifi
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Discovers Android TV / Google TV devices on the local Wi-Fi network using Android's NsdManager.
  *
- * Service type: `_androidtvremote2._tcp.` (Android TV Remote Protocol V2).
+ * Improvements in v0.9.1:
+ * - Holds a Wi-Fi MulticastLock safely while scanning so mDNS multicast isn't dropped by Android.
+ * - Prefers IPv4 addresses (avoids IPv6 link-local connection aborts).
+ * - Deduplicates by serviceName AND updates DHCP IP addresses in place instead of keeping stale IPs.
+ * - Cleans up MulticastLock and listener safely on stop.
  */
 class TvDiscoveryManager(context: Context) {
 
+    private val appContext = context.applicationContext
     private val nsdManager: NsdManager? =
-        context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager: WifiManager? =
+        appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     private val _devices = MutableStateFlow<List<DiscoveredTv>>(emptyList())
     val devices: StateFlow<List<DiscoveredTv>> = _devices.asStateFlow()
@@ -39,8 +52,8 @@ class TvDiscoveryManager(context: Context) {
         }
         if (!active.compareAndSet(false, true)) return
 
-        _devices.value = emptyList()
         _lastError.value = null
+        acquireMulticastLock()
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {
@@ -48,54 +61,35 @@ class TvDiscoveryManager(context: Context) {
             }
 
             override fun onServiceFound(service: NsdServiceInfo) {
-                try {
-                    @Suppress("DEPRECATION")
-                    manager.resolveService(service, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                            _lastError.value = "Failed to resolve ${serviceInfo.serviceName} (error $errorCode)"
-                        }
-
-                        override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                            @Suppress("DEPRECATION")
-                            val host = serviceInfo.host?.hostAddress ?: return
-                            val discovered = DiscoveredTv(
-                                serviceName = serviceInfo.serviceName.orEmpty(),
-                                host = host,
-                                port = serviceInfo.port,
-                                serviceType = serviceInfo.serviceType.orEmpty(),
-                            )
-                            _devices.update { current ->
-                                if (current.any { it.host == discovered.host && it.port == discovered.port }) {
-                                    current
-                                } else {
-                                    (current + discovered).sortedByDescending { it.isLumioMatch }
-                                }
-                            }
-                        }
-                    })
-                } catch (e: Exception) {
-                    _lastError.value = "Resolve error: ${e.message ?: e::class.java.simpleName}"
-                }
+                val type = service.serviceType.orEmpty()
+                if (!type.contains("androidtvremote2", ignoreCase = true)) return
+                resolveTvService(manager, service)
             }
 
             override fun onServiceLost(service: NsdServiceInfo) {
-                _devices.update { list -> list.filterNot { it.serviceName == service.serviceName } }
+                val lostName = service.serviceName.orEmpty()
+                if (lostName.isNotBlank()) {
+                    _devices.update { list -> list.filterNot { it.serviceName == lostName } }
+                }
             }
 
             override fun onDiscoveryStopped(serviceType: String) {
                 _isDiscovering.value = false
                 active.set(false)
+                releaseMulticastLock()
             }
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 _isDiscovering.value = false
                 active.set(false)
+                releaseMulticastLock()
                 _lastError.value = "Discovery start failed (code $errorCode). Ensure Wi-Fi is connected."
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
                 _isDiscovering.value = false
                 active.set(false)
+                releaseMulticastLock()
                 _lastError.value = "Discovery stop failed (code $errorCode)."
             }
         }
@@ -106,20 +100,92 @@ class TvDiscoveryManager(context: Context) {
         } catch (e: Exception) {
             active.set(false)
             _isDiscovering.value = false
+            releaseMulticastLock()
             _lastError.value = "Discovery exception: ${e.message ?: e::class.java.simpleName}"
         }
     }
 
+    private fun resolveTvService(manager: NsdManager, service: NsdServiceInfo) {
+        try {
+            @Suppress("DEPRECATION")
+            manager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                    if (errorCode != NsdManager.FAILURE_ALREADY_ACTIVE) {
+                        _lastError.value = "Failed to resolve ${serviceInfo.serviceName} (error $errorCode)"
+                    }
+                }
+
+                override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
+                    val host = extractPreferredIpv4(serviceInfo) ?: return
+                    val name = serviceInfo.serviceName.orEmpty().trim()
+                    val discovered = DiscoveredTv(
+                        serviceName = name,
+                        host = host,
+                        port = serviceInfo.port,
+                        serviceType = serviceInfo.serviceType.orEmpty(),
+                    )
+                    _devices.update { current ->
+                        // Deduplicate by serviceName (updating IP in place on DHCP change) OR by host:port.
+                        val filtered = current.filterNot {
+                            (name.isNotBlank() && it.serviceName.equals(name, ignoreCase = true)) ||
+                                (it.host == discovered.host && it.port == discovered.port)
+                        }
+                        (filtered + discovered).sortedByDescending { it.isLumioMatch }
+                    }
+                }
+            })
+        } catch (e: Exception) {
+            _lastError.value = "Resolve error: ${e.message ?: e::class.java.simpleName}"
+        }
+    }
+
+    private fun extractPreferredIpv4(serviceInfo: NsdServiceInfo): String? {
+        val candidates: List<InetAddress> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            serviceInfo.hostAddresses
+        } else {
+            @Suppress("DEPRECATION")
+            listOfNotNull(serviceInfo.host)
+        }
+        val ipv4 = candidates.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+        return ipv4?.hostAddress ?: candidates.firstOrNull { !it.isLoopbackAddress }?.hostAddress
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                multicastLock = wifiManager?.createMulticastLock("lumio_tv_mdns_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun stopDiscovery() {
-        val listener = discoveryListener ?: return
+        val listener = discoveryListener
         discoveryListener = null
-        if (active.compareAndSet(true, false)) {
+        if (listener != null && active.compareAndSet(true, false)) {
             try {
                 nsdManager?.stopServiceDiscovery(listener)
             } catch (_: Exception) {
                 // Already stopped or unregistered.
             }
+        } else {
+            active.set(false)
         }
+        releaseMulticastLock()
         _isDiscovering.value = false
     }
 

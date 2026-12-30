@@ -73,12 +73,19 @@ class WifiRemoteController(context: Context) {
         onRemoteError = listener
     }
 
-    fun isWifiConnected(): Boolean {
-        val cm = connectivityManager ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    fun getActiveWifiNetwork(): Network? {
+        val cm = connectivityManager ?: return null
+        val active = cm.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            return active
+        }
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.firstOrNull { net ->
+            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
     }
+
+    fun isWifiConnected(): Boolean = getActiveWifiNetwork() != null
 
     fun getSavedPairedHost(): String = prefs.getString(KEY_PAIRED_HOST, "").orEmpty()
 
@@ -91,7 +98,7 @@ class WifiRemoteController(context: Context) {
         _targetHost.value = clean
         _pairingState.value = PairingState.Probing(clean)
 
-        val probe = protocolProbe.probeEndpoint(clean)
+        val probe = protocolProbe.probeEndpoint(clean, getActiveWifiNetwork())
         _lastProbe.value = probe
 
         _pairingState.value = if (probe.supportsV2Ports) {
@@ -116,7 +123,7 @@ class WifiRemoteController(context: Context) {
         _targetHost.value = clean
         _pairingState.value = PairingState.Probing(clean)
 
-        val result = v2Client.startPairing(clean)
+        val result = v2Client.startPairing(clean, getActiveWifiNetwork())
         result.onSuccess { started ->
             prefs.edit().putString(KEY_PAIRED_NAME, started.serverName).apply()
             _pairedName.value = started.serverName
@@ -208,6 +215,7 @@ class WifiRemoteController(context: Context) {
         return v2Client.connectControl(
             host = clean,
             pinnedServerSha256Hex = pinned,
+            wifiNetwork = getActiveWifiNetwork(),
             callbacks = AndroidTvV2Client.ControlCallbacks(
                 onConnected = {
                     _controlConnected.value = true
