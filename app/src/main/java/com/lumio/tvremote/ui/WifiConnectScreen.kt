@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -25,6 +26,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +76,33 @@ fun WifiConnectScreen(
         )
     }
     var pinInput by remember { mutableStateOf("") }
+    var showForgetConfirm by remember { mutableStateOf(false) }
+
+    if (showForgetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showForgetConfirm = false },
+            title = { Text("Forget TV?") },
+            text = {
+                Text(
+                    "This removes the saved pairing certificate for this TV. You will need to enter a 6-character PIN again the next time you pair.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showForgetConfirm = false
+                        onForgetPairing()
+                    },
+                ) {
+                    Text("Forget TV", color = LumioRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgetConfirm = false }) { Text("Cancel") }
+            },
+        )
+    }
 
     val statusColor = when {
         controlConnected -> LumioGreen
@@ -112,7 +141,7 @@ fun WifiConnectScreen(
             }
         }
         Text(
-            "Automatically finds and connects to your Lumio TV on the same Wi-Fi network.",
+            "Automatically finds and reconnects to your paired Lumio TV on the same Wi-Fi without asking for a PIN again.",
             style = MaterialTheme.typography.bodySmall,
             color = LumioTextSecondary,
         )
@@ -158,7 +187,8 @@ fun WifiConnectScreen(
                         Surface(
                             onClick = {
                                 selectedHost = tv.host
-                                onStartPairing(tv.host)
+                                // Safe reconnect-first: uses saved credentials when already paired
+                                onProbeHost(tv.host)
                             },
                             color = LumioSurfaceElevated,
                             shape = RoundedCornerShape(12.dp),
@@ -176,7 +206,7 @@ fun WifiConnectScreen(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
-                                        if (tv.isLumioMatch) "Lumio TV • Tap to connect" else "Tap to connect",
+                                        if (pairedHost.isNotBlank()) "Tap to reconnect (saved pairing)" else "Tap to pair",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = LumioTextSecondary,
                                     )
@@ -257,21 +287,32 @@ fun WifiConnectScreen(
 
                 if (!controlConnected && selectedHost.isNotBlank() && pairingState !is PairingState.PinRequired) {
                     Button(
-                        onClick = { onStartPairing(selectedHost) },
+                        onClick = {
+                            if (pairedHost.isNotBlank()) onReconnectControl() else onStartPairing(selectedHost)
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = LumioAccent),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Connect to TV", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (pairedHost.isNotBlank()) "Reconnect to TV" else "Pair with TV",
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
 
                 if (pairedHost.isNotBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = onReconnectControl, modifier = Modifier.weight(1f)) {
-                            Text("Reconnect")
+                        OutlinedButton(
+                            onClick = { if (selectedHost.isNotBlank()) onStartPairing(selectedHost) else onStartDiscovery() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Pair New TV")
                         }
-                        OutlinedButton(onClick = onForgetPairing, modifier = Modifier.weight(1f)) {
-                            Text("Unpair")
+                        OutlinedButton(
+                            onClick = { showForgetConfirm = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Forget TV", color = LumioRed)
                         }
                     }
                 }

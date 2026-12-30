@@ -43,6 +43,9 @@ class WifiRemoteController(context: Context) {
     private val _pairedName = MutableStateFlow(prefs.getString(KEY_PAIRED_NAME, "Lumio Vision 9").orEmpty())
     val pairedName: StateFlow<String> = _pairedName.asStateFlow()
 
+    private val _pairedMdnsName = MutableStateFlow(prefs.getString(KEY_PAIRED_MDNS_NAME, "").orEmpty())
+    val pairedMdnsName: StateFlow<String> = _pairedMdnsName.asStateFlow()
+
     private val _controlConnected = MutableStateFlow(false)
     val controlConnected: StateFlow<Boolean> = _controlConnected.asStateFlow()
 
@@ -89,9 +92,34 @@ class WifiRemoteController(context: Context) {
 
     fun getSavedPairedHost(): String = prefs.getString(KEY_PAIRED_HOST, "").orEmpty()
 
+    private fun getSavedServerCertSha256(): String {
+        val enc = prefs.getString(KEY_SERVER_CERT_SHA256_ENC, "").orEmpty()
+        if (enc.isNotBlank()) {
+            CredentialVault.decryptString(enc)?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        // Seamless one-time migration from legacy plaintext preference
+        val legacy = prefs.getString(KEY_SERVER_CERT_SHA256, "").orEmpty()
+        if (legacy.isNotBlank()) {
+            saveServerCertSha256(legacy)
+            return legacy
+        }
+        return ""
+    }
+
+    private fun saveServerCertSha256(sha256Hex: String) {
+        val enc = CredentialVault.encryptString(sha256Hex)
+        val editor = prefs.edit()
+        if (enc != null) {
+            editor.putString(KEY_SERVER_CERT_SHA256_ENC, enc)
+            editor.remove(KEY_SERVER_CERT_SHA256)
+        } else {
+            editor.putString(KEY_SERVER_CERT_SHA256, sha256Hex)
+        }
+        editor.apply()
+    }
+
     fun hasSavedPairing(): Boolean =
-        getSavedPairedHost().isNotBlank() &&
-            prefs.getString(KEY_SERVER_CERT_SHA256, "").orEmpty().isNotBlank()
+        getSavedPairedHost().isNotBlank() && getSavedServerCertSha256().isNotBlank()
 
     suspend fun probeAndSelectHost(host: String): TvEndpointProbe {
         val clean = host.trim()
@@ -113,10 +141,13 @@ class WifiRemoteController(context: Context) {
         return probe
     }
 
-    suspend fun startPairing(host: String = _targetHost.value): Result<AndroidTvV2Client.PairingStartResult> {
+    suspend fun startPairing(
+        host: String = _targetHost.value,
+        mdnsName: String? = null,
+    ): Result<AndroidTvV2Client.PairingStartResult> {
         val clean = host.trim()
         if (clean.isBlank()) {
-            val err = IllegalArgumentException("Enter or select the TV IP address first.")
+            val err = IllegalArgumentException("No TV discovered yet. Ensure your Lumio TV is ON and on the same Wi-Fi.")
             _pairingState.value = PairingState.Error("", err.message!!)
             return Result.failure(err)
         }
@@ -125,7 +156,12 @@ class WifiRemoteController(context: Context) {
 
         val result = v2Client.startPairing(clean, getActiveWifiNetwork())
         result.onSuccess { started ->
-            prefs.edit().putString(KEY_PAIRED_NAME, started.serverName).apply()
+            val editor = prefs.edit().putString(KEY_PAIRED_NAME, started.serverName)
+            if (!mdnsName.isNullOrBlank()) {
+                editor.putString(KEY_PAIRED_MDNS_NAME, mdnsName.trim())
+                _pairedMdnsName.value = mdnsName.trim()
+            }
+            editor.apply()
             _pairedName.value = started.serverName
             _pairingState.value = PairingState.PinRequired(
                 host = started.host,
@@ -143,14 +179,12 @@ class WifiRemoteController(context: Context) {
     suspend fun submitPairingPin(pin: String): Result<String> {
         val host = _targetHost.value
         if (host.isBlank()) {
-            return Result.failure(IllegalStateException("Select or probe a TV IP address first."))
+            return Result.failure(IllegalStateException("Select a discovered TV first."))
         }
         val result = v2Client.submitPairingPin(pin)
         result.onSuccess { serverSha256 ->
-            prefs.edit()
-                .putString(KEY_PAIRED_HOST, host)
-                .putString(KEY_SERVER_CERT_SHA256, serverSha256)
-                .apply()
+            prefs.edit().putString(KEY_PAIRED_HOST, host).apply()
+            saveServerCertSha256(serverSha256)
             _pairedHost.value = host
             _pairingState.value = PairingState.Paired(host)
             connectControl(host)
@@ -193,13 +227,13 @@ class WifiRemoteController(context: Context) {
         }
     }
 
-    fun updatePairedHost(newHost: String, displayName: String? = null) {
+    fun updatePairedHost(newHost: String, mdnsName: String? = null) {
         val clean = newHost.trim()
         if (clean.isBlank() || !hasSavedPairing()) return
         val editor = prefs.edit().putString(KEY_PAIRED_HOST, clean)
-        if (!displayName.isNullOrBlank()) {
-            editor.putString(KEY_PAIRED_NAME, displayName)
-            _pairedName.value = displayName
+        if (!mdnsName.isNullOrBlank()) {
+            editor.putString(KEY_PAIRED_MDNS_NAME, mdnsName.trim())
+            _pairedMdnsName.value = mdnsName.trim()
         }
         editor.apply()
         _pairedHost.value = clean
@@ -211,7 +245,7 @@ class WifiRemoteController(context: Context) {
         if (clean.isBlank()) {
             return Result.failure(IllegalStateException("No paired TV host saved yet."))
         }
-        val pinned = prefs.getString(KEY_SERVER_CERT_SHA256, null)
+        val pinned = getSavedServerCertSha256().takeIf { it.isNotBlank() }
         return v2Client.connectControl(
             host = clean,
             pinnedServerSha256Hex = pinned,
@@ -221,19 +255,19 @@ class WifiRemoteController(context: Context) {
                     _controlConnected.value = true
                     _controlReady.value = false
                     _pairingState.value = PairingState.Paired(it)
-                    _lastProtocolEvent.value = "Authenticating with $it…"
+                    _lastProtocolEvent.value = "Authenticating with TV…"
                 },
                 onReady = {
                     _controlConnected.value = true
                     _controlReady.value = true
                     _pairingState.value = PairingState.Paired(it)
-                    _lastProtocolEvent.value = "Online ($it:6466)"
+                    _lastProtocolEvent.value = "Online"
                 },
                 onDisconnected = { reason ->
                     _controlConnected.value = false
                     _controlReady.value = false
                     _imeState.value = AndroidTvV2Client.ImeState(focused = false)
-                    _lastProtocolEvent.value = "Disconnected: $reason"
+                    _lastProtocolEvent.value = "Offline ($reason)"
                     if (hasSavedPairing()) {
                         _pairingState.value = PairingState.Paired(getSavedPairedHost())
                     }
@@ -277,9 +311,16 @@ class WifiRemoteController(context: Context) {
 
     fun forgetPairing() {
         v2Client.closeAll()
-        prefs.edit().remove(KEY_PAIRED_HOST).remove(KEY_SERVER_CERT_SHA256).remove(KEY_PAIRED_NAME).apply()
+        prefs.edit()
+            .remove(KEY_PAIRED_HOST)
+            .remove(KEY_PAIRED_NAME)
+            .remove(KEY_PAIRED_MDNS_NAME)
+            .remove(KEY_SERVER_CERT_SHA256)
+            .remove(KEY_SERVER_CERT_SHA256_ENC)
+            .apply()
         _pairedHost.value = ""
         _pairedName.value = "Lumio Vision 9"
+        _pairedMdnsName.value = ""
         _currentAppPackage.value = null
         _volumeState.value = null
         _imeState.value = AndroidTvV2Client.ImeState(focused = false)
@@ -300,6 +341,18 @@ class WifiRemoteController(context: Context) {
         private const val PREFS_NAME = "lumio_wifi_v2_prefs"
         private const val KEY_PAIRED_HOST = "paired_host"
         private const val KEY_PAIRED_NAME = "paired_name"
+        private const val KEY_PAIRED_MDNS_NAME = "paired_mdns_name"
         private const val KEY_SERVER_CERT_SHA256 = "paired_server_cert_sha256"
+        private const val KEY_SERVER_CERT_SHA256_ENC = "paired_server_cert_sha256_enc"
+
+        fun isCredentialRejection(error: Throwable?): Boolean {
+            if (error == null) return false
+            val msg = (error.message.orEmpty() + " " + (error.cause?.message.orEmpty())).lowercase()
+            return error is java.security.cert.CertificateException ||
+                error.cause is java.security.cert.CertificateException ||
+                msg.contains("certificate changed") ||
+                msg.contains("bad_certificate") ||
+                msg.contains("unknown_ca")
+        }
     }
 }

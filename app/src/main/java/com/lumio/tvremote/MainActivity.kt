@@ -335,7 +335,7 @@ class MainActivity : ComponentActivity() {
                                 testCases = testCases,
                                 onStartDiscovery = { vm.startWifiDiscovery() },
                                 onStopDiscovery = { vm.stopWifiDiscovery() },
-                                onProbeHost = { vm.probeTvHost(it) },
+                                onProbeHost = { vm.connectOrPairDiscoveredTv(it) },
                                 onStartPairing = { vm.startPairing(it) },
                                 onSubmitPin = { pin ->
                                     vm.submitPairingPin(pin) { currentTab = AppTab.REMOTE }
@@ -364,7 +364,7 @@ class MainActivity : ComponentActivity() {
                                 feedback = wifiFeedback,
                                 onStartDiscovery = { vm.startWifiDiscovery() },
                                 onStopDiscovery = { vm.stopWifiDiscovery() },
-                                onProbeHost = { vm.probeTvHost(it) },
+                                onProbeHost = { vm.connectOrPairDiscoveredTv(it) },
                                 onStartPairing = { vm.startPairing(it) },
                                 onSubmitPin = { pin ->
                                     vm.submitPairingPin(pin) { currentTab = AppTab.REMOTE }

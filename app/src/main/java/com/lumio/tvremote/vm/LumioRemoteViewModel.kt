@@ -200,38 +200,41 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             wifiController.pairingState.collect { refreshConnectionStatus() }
         }
 
-        // Automatically handle discovered TVs (update DHCP IP when paired, or auto-pair once when unpaired).
+        // Automatically handle discovered TVs (update DHCP IP when paired, or auto-pair ONCE only when never paired).
         viewModelScope.launch {
             discoveredTvs.collect { devices ->
                 if (!isAppInForeground || controlReady.value || devices.isEmpty()) return@collect
                 if (!wifiController.isWifiConnected()) return@collect
 
-                val savedName = pairedName.value.trim()
+                val savedMdns = wifiController.pairedMdnsName.value.trim()
+                val savedServer = pairedName.value.trim()
                 val preferred = devices.firstOrNull {
-                    savedName.isNotBlank() && it.serviceName.equals(savedName, ignoreCase = true)
+                    savedMdns.isNotBlank() && it.serviceName.equals(savedMdns, ignoreCase = true)
+                } ?: devices.firstOrNull {
+                    savedServer.isNotBlank() && it.serviceName.equals(savedServer, ignoreCase = true)
                 } ?: devices.firstOrNull {
                     it.serviceName.contains("lumio", ignoreCase = true)
-                } ?: if (savedName.isBlank()) devices.firstOrNull() else null
+                } ?: if (devices.size == 1) devices.first() else null
 
                 if (preferred == null) return@collect
 
                 if (wifiController.hasSavedPairing()) {
-                    if (preferred.host != pairedHost.value) {
+                    if (preferred.host != pairedHost.value || savedMdns.isBlank()) {
                         wifiController.updatePairedHost(preferred.host, preferred.serviceName)
                         healthMonitor.addLog(
                             DiagnosticSeverity.INFO,
                             "AutoConnect",
-                            "TV IP updated via discovery",
-                            "Preserved saved pairing credentials",
+                            "Matched paired TV '${preferred.serviceName}'",
+                            "Reusing encrypted saved pairing credentials",
                         )
-                        scheduleQuietReconnect()
-                    } else if (!controlConnected.value) {
+                    }
+                    if (!controlConnected.value) {
                         scheduleQuietReconnect()
                     }
                 } else if (pairingState.value is PairingState.Idle && !autoPairAttemptedHosts.contains(preferred.host)) {
                     autoPairAttemptedHosts.add(preferred.host)
                     _remoteFeedback.value = "Connecting to ${preferred.serviceName}…"
-                    startPairing(preferred.host)
+                    startPairing(preferred.host, preferred.serviceName)
                 }
             }
         }
@@ -725,20 +728,22 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     val answer = LiveAssistantDataSource.fetchWeather(context, intent.city, intent.asksTomorrow)
                     if (answer.needsLocationPermission) {
                         pendingLocalWeatherQuery = intent
+                        showAssistantAnswer(answer)
+                    } else {
+                        deliverAnswerToTv(category = "WEATHER", query = cleaned, answer = answer)
                     }
-                    showAssistantAnswer(answer)
                 }
                 is VoiceAssistantRouter.AssistantIntent.NewsQuery -> {
                     val answer = LiveAssistantDataSource.fetchNews(intent.topic)
-                    showAssistantAnswer(answer)
+                    deliverAnswerToTv(category = "NEWS", query = cleaned, answer = answer)
                 }
                 is VoiceAssistantRouter.AssistantIntent.MovieInfoQuery -> {
                     val answer = LiveAssistantDataSource.fetchMovieInfo(intent.query)
-                    showAssistantAnswer(answer)
+                    deliverAnswerToTv(category = "MOVIES", query = cleaned, answer = answer)
                 }
                 is VoiceAssistantRouter.AssistantIntent.GeneralKnowledge -> {
                     val answer = LiveAssistantDataSource.fetchGeneralKnowledge(intent.query)
-                    showAssistantAnswer(answer)
+                    deliverAnswerToTv(category = "INFO", query = cleaned, answer = answer)
                 }
                 is VoiceAssistantRouter.AssistantIntent.YouTubeSearch -> {
                     executeYouTubeAssistantSearch(intent)
@@ -748,6 +753,77 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
         }
+    }
+
+    private suspend fun deliverAnswerToTv(
+        category: String,
+        query: String,
+        answer: AssistantAnswer,
+    ) {
+        if (answer.isError) {
+            showAssistantAnswer(answer)
+            return
+        }
+
+        val host = pairedHost.value.trim()
+        if (!controlConnected.value || host.isBlank()) {
+            // TV is offline — show answer cleanly on phone with honest note
+            showAssistantAnswer(
+                answer.copy(
+                    body = "${answer.body}\n\n(TV is offline — showing result on phone.)",
+                ),
+            )
+            return
+        }
+
+        val companionPayload = com.lumio.tvremote.wifi.TvCompanionClient.DisplayPayload(
+            category = category,
+            query = query,
+            headline = answer.headline,
+            body = answer.body,
+            source = answer.source,
+            dateLabel = answer.dateLabel,
+            items = answer.items.map {
+                com.lumio.tvremote.wifi.TvCompanionClient.DisplayItem(it.title, it.subtitle)
+            },
+        )
+        val companionRes = com.lumio.tvremote.wifi.TvCompanionClient.sendDisplay(
+            host = host,
+            payload = companionPayload,
+            wifiNetwork = wifiController.getActiveWifiNetwork(),
+        )
+
+        if (companionRes.isSuccess) {
+            // Bring Lumio TV Display companion app to foreground if needed
+            runCatching { wifiController.launchAppLink("market://launch?id=com.lumio.tvcompanion.debug") }
+            _remoteFeedback.value = "Sent to TV"
+            healthMonitor.recordSuccessfulCommand("TV Display: $category")
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "Sent to TV",
+                    body = "Displayed \"${answer.headline}\" on your Lumio Vision 9.",
+                    spokenText = answer.spokenText,
+                    source = "Lumio TV Display",
+                    dateLabel = "On TV",
+                ),
+            )
+            return
+        }
+
+        // Companion app not running yet: honestly open the search URL on TV via V2 if available
+        val searchUrl = answer.webSearchUrl ?: VoiceAssistantRouter.buildGoogleSearchUri(query)
+        val v2Res = runCatching { wifiController.launchAppLink(searchUrl) }
+        val note = if (v2Res.isSuccess) {
+            "Sent search link to TV browser. For custom Weather/News TV cards, install the Lumio TV Display companion APK on your TV."
+        } else {
+            "Could not reach Lumio TV Display companion on port 8787."
+        }
+        showAssistantAnswer(
+            answer.copy(
+                headline = if (v2Res.isSuccess) "Sent to TV Browser" else answer.headline,
+                body = if (v2Res.isSuccess) note else "${answer.body}\n\n($note)",
+            ),
+        )
     }
 
     private suspend fun executeYouTubeAssistantSearch(intent: VoiceAssistantRouter.AssistantIntent.YouTubeSearch) {
@@ -962,14 +1038,25 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun startPairing(host: String) {
+    fun connectOrPairDiscoveredTv(host: String, mdnsName: String? = null) {
+        if (wifiController.hasSavedPairing()) {
+            wifiController.updatePairedHost(host, mdnsName)
+            _remoteFeedback.value = "Connecting…"
+            _wifiFeedback.value = "Reconnecting with saved pairing credentials…"
+            scheduleQuietReconnect()
+        } else {
+            startPairing(host, mdnsName)
+        }
+    }
+
+    fun startPairing(host: String, mdnsName: String? = null) {
         if (!wifiController.isWifiConnected()) {
             _wifiFeedback.value = "Phone is not on Wi-Fi. Connect to the same network as Lumio TV."
             return
         }
         viewModelScope.launch {
-            _wifiFeedback.value = "Opening TLS pairing session to $host:6467…"
-            val result = wifiController.startPairing(host)
+            _wifiFeedback.value = "Opening TLS pairing session…"
+            val result = wifiController.startPairing(host, mdnsName)
             result.onSuccess { started ->
                 _wifiFeedback.value = "PIN is now shown on ${started.serverName}. Enter the 6-character code below."
             }.onFailure { err ->

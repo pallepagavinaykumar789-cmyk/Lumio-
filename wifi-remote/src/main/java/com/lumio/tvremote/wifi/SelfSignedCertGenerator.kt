@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets
 object SelfSignedCertHelper {
 
     private const val KEY_FILE = "lumio_atv_client.pk8"
+    private const val ENC_KEY_FILE = "lumio_atv_client.pk8.enc"
     private const val CERT_FILE = "lumio_atv_client.der"
 
     data class ClientIdentity(
@@ -45,21 +46,47 @@ object SelfSignedCertHelper {
 
     fun loadOrCreateIdentity(context: Context): ClientIdentity {
         val dir = context.applicationContext.filesDir
-        val keyFile = File(dir, KEY_FILE)
+        val encKeyFile = File(dir, ENC_KEY_FILE)
+        val legacyKeyFile = File(dir, KEY_FILE)
         val certFile = File(dir, CERT_FILE)
 
-        if (keyFile.exists() && certFile.exists()) {
+        // 1. Load existing encrypted identity (preferred)
+        if (encKeyFile.exists() && certFile.exists()) {
             try {
-                val kf = KeyFactory.getInstance("RSA")
-                val priv = kf.generatePrivate(PKCS8EncodedKeySpec(keyFile.readBytes()))
-                val cf = CertificateFactory.getInstance("X.509")
-                val cert = cf.generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
-                return ClientIdentity(priv, cert)
+                val plainKeyBytes = CredentialVault.decrypt(encKeyFile.readBytes())
+                if (plainKeyBytes != null) {
+                    val kf = KeyFactory.getInstance("RSA")
+                    val priv = kf.generatePrivate(PKCS8EncodedKeySpec(plainKeyBytes))
+                    val cf = CertificateFactory.getInstance("X.509")
+                    val cert = cf.generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
+                    return ClientIdentity(priv, cert)
+                }
             } catch (_: Exception) {
-                // Regenerate if corrupt
+                // Fall through to legacy migration before ever regenerating
             }
         }
 
+        // 2. Seamless one-time migration from legacy plaintext key (preserves existing TV pairing!)
+        if (legacyKeyFile.exists() && certFile.exists()) {
+            try {
+                val plainKeyBytes = legacyKeyFile.readBytes()
+                val kf = KeyFactory.getInstance("RSA")
+                val priv = kf.generatePrivate(PKCS8EncodedKeySpec(plainKeyBytes))
+                val cf = CertificateFactory.getInstance("X.509")
+                val cert = cf.generateCertificate(ByteArrayInputStream(certFile.readBytes())) as X509Certificate
+
+                val encrypted = CredentialVault.encrypt(plainKeyBytes)
+                if (encrypted != null) {
+                    encKeyFile.writeBytes(encrypted)
+                    legacyKeyFile.delete()
+                }
+                return ClientIdentity(priv, cert)
+            } catch (_: Exception) {
+                // Regenerate only if both encrypted and legacy files are unreadable/corrupt
+            }
+        }
+
+        // 3. First-time identity generation
         val kpg = KeyPairGenerator.getInstance("RSA")
         kpg.initialize(2048, SecureRandom())
         val pair = kpg.generateKeyPair()
@@ -67,7 +94,13 @@ object SelfSignedCertHelper {
         val cf = CertificateFactory.getInstance("X.509")
         val cert = cf.generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
 
-        keyFile.writeBytes(pair.private.encoded)
+        val encrypted = CredentialVault.encrypt(pair.private.encoded)
+        if (encrypted != null) {
+            encKeyFile.writeBytes(encrypted)
+            if (legacyKeyFile.exists()) legacyKeyFile.delete()
+        } else {
+            legacyKeyFile.writeBytes(pair.private.encoded)
+        }
         certFile.writeBytes(certDer)
         return ClientIdentity(pair.private, cert)
     }
