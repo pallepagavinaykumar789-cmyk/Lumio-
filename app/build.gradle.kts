@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7.1-stable-signing"
+        versionCode = 10
+        versionName = "0.8.0-auto-connect-clean-ui"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -2,6 +2,7 @@ package com.lumio.tvremote.util
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -15,9 +16,17 @@ enum class HapticStrength(val label: String) {
 
 object RemoteHaptics {
 
+    private const val MIN_TAP_INTERVAL_MS = 65L
+    @Volatile private var lastTapElapsedMs: Long = 0L
+
     fun triggerTap(view: View, strength: HapticStrength) {
         if (strength == HapticStrength.OFF) return
         if (!systemEnabled(view.context)) return
+
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTapElapsedMs < MIN_TAP_INTERVAL_MS) return
+        lastTapElapsedMs = now
+
         val constant = when (strength) {
             HapticStrength.OFF -> return
             HapticStrength.VERY_LIGHT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {

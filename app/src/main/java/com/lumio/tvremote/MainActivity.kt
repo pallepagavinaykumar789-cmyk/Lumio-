@@ -56,6 +56,7 @@ import com.lumio.tvremote.ui.SettingsScreen
 import com.lumio.tvremote.ui.WifiConnectScreen
 import com.lumio.tvremote.ui.theme.LumioTheme
 import com.lumio.tvremote.vm.LumioRemoteViewModel
+import com.lumio.tvremote.wifi.PairingState
 
 enum class AppTab(val label: String, val icon: ImageVector) {
     REMOTE("Remote", Icons.Rounded.SettingsRemote),
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
 
             LumioTheme(themeMode = themeMode) {
                 var currentTab by rememberSaveable {
-                    mutableStateOf(if (vm.hasSavedPairing()) AppTab.REMOTE else AppTab.SETTINGS)
+                    mutableStateOf(AppTab.REMOTE)
                 }
 
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -103,7 +104,7 @@ class MainActivity : ComponentActivity() {
                 val isVoiceListening by vm.voiceListening.collectAsState()
                 val voicePartialText by vm.voicePartialText.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
-                val isReconnecting by vm.isReconnecting.collectAsState()
+                val connectionStatus by vm.connectionStatus.collectAsState()
                 val discoveredTvs by vm.discoveredTvs.collectAsState()
                 val isDiscovering by vm.isDiscovering.collectAsState()
                 val discoveryError by vm.discoveryError.collectAsState()
@@ -162,6 +163,44 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                val pinState = pairingState as? PairingState.PinRequired
+                if (currentTab == AppTab.REMOTE && pinState != null) {
+                    var pinInput by remember(pinState.host) { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { },
+                        title = { Text("Enter TV Pairing Code") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "Your Lumio TV is showing a 6-character code. Enter it once to connect automatically from now on.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                OutlinedTextField(
+                                    value = pinInput,
+                                    onValueChange = { if (it.length <= 6) pinInput = it.uppercase() },
+                                    label = { Text("6-character PIN") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = { vm.submitPairingPin(pinInput.trim()) },
+                                enabled = pinInput.trim().length == 6,
+                            ) {
+                                Text("Pair")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { currentTab = AppTab.WIFI }) {
+                                Text("Wi-Fi Settings")
+                            }
+                        },
+                    )
+                }
+
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
@@ -184,10 +223,9 @@ class MainActivity : ComponentActivity() {
                     ) {
                         when (currentTab) {
                             AppTab.REMOTE -> RemoteScreen(
-                                controlConnected = controlConnected,
-                                isReconnecting = isReconnecting,
+                                connectionStatus = connectionStatus,
                                 pairedName = pairedName,
-                                pairedHost = pairedHost,
+                                hasSavedPairing = vm.hasSavedPairing(),
                                 volumeState = volumeState,
                                 feedback = remoteFeedback,
                                 isVoiceListening = isVoiceListening,
@@ -242,6 +280,7 @@ class MainActivity : ComponentActivity() {
                                 hapticStrength = hapticStrength,
                                 onThemeModeChange = { vm.setThemeMode(it) },
                                 onHapticStrengthChange = { vm.setHapticStrength(it) },
+                                onVibrationToggle = { vm.setVibrationEnabled(it) },
                                 discoveredTvs = discoveredTvs,
                                 isDiscovering = isDiscovering,
                                 discoveryError = discoveryError,

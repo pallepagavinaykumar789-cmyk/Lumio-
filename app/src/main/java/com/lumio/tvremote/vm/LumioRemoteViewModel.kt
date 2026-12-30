@@ -32,6 +32,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class TvConnectionStatus(val label: String) {
+    ONLINE("Online"),
+    CONNECTING("Connecting"),
+    OFFLINE("Offline"),
+}
+
 class LumioRemoteViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application.applicationContext
@@ -65,8 +71,11 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _isReconnecting = MutableStateFlow(false)
     val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
 
+    private val _connectionStatus = MutableStateFlow(TvConnectionStatus.OFFLINE)
+    val connectionStatus: StateFlow<TvConnectionStatus> = _connectionStatus.asStateFlow()
+
     private val _remoteFeedback = MutableStateFlow(
-        if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect your Lumio TV in Settings → Wi-Fi Pairing.",
+        if (wifiController.hasSavedPairing()) "Connecting…" else "Searching for Lumio TV on Wi-Fi…",
     )
     val remoteFeedback: StateFlow<String> = _remoteFeedback.asStateFlow()
 
@@ -82,6 +91,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val pairingState: StateFlow<PairingState> = wifiController.pairingState
     val lastProbe: StateFlow<TvEndpointProbe?> = wifiController.lastProbe
     val controlConnected: StateFlow<Boolean> = wifiController.controlConnected
+    val controlReady: StateFlow<Boolean> = wifiController.controlReady
     val pairedHost: StateFlow<String> = wifiController.pairedHost
     val pairedName: StateFlow<String> = wifiController.pairedName
     val lastProtocolEvent: StateFlow<String?> = wifiController.lastProtocolEvent
@@ -91,6 +101,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     private var reconnectJob: Job? = null
     private var isAppInForeground: Boolean = true
+    private val autoPairAttemptedHosts = mutableSetOf<String>()
 
     private val voiceHelper = VoiceSearchHelper(
         context = context,
@@ -112,19 +123,140 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 "Connection dropped: $reason",
                 "Kept saved pairing; will reconnect quietly",
             )
-            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting…")
-            _remoteFeedback.value = "Reconnecting…"
+            _connectionStatus.value = if (isAppInForeground && wifiController.isWifiConnected()) {
+                TvConnectionStatus.CONNECTING
+            } else {
+                TvConnectionStatus.OFFLINE
+            }
+            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
+            _remoteFeedback.value = "Connecting…"
             if (isAppInForeground && wifiController.hasSavedPairing()) {
-                scheduleQuietReconnect()
+                ensureAutoConnect()
             }
         }
         wifiController.setRemoteErrorListener { detail ->
             _remoteFeedback.value = detail
             healthMonitor.recordCommandFailure("Wi-Fi V2", detail)
         }
+
+        // Keep TvConnectionStatus strictly honest based on controlReady (authenticated V2 session).
+        viewModelScope.launch {
+            wifiController.controlReady.collect { ready ->
+                if (ready) {
+                    _isReconnecting.value = false
+                    _connectionStatus.value = TvConnectionStatus.ONLINE
+                    wifiController.discoveryManager.stopDiscovery()
+                    _remoteFeedback.value = "Connected"
+                    healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Online")
+                } else {
+                    refreshConnectionStatus()
+                }
+            }
+        }
+        viewModelScope.launch {
+            wifiController.controlConnected.collect { refreshConnectionStatus() }
+        }
+        viewModelScope.launch {
+            _isReconnecting.collect { refreshConnectionStatus() }
+        }
+        viewModelScope.launch {
+            wifiController.pairingState.collect { refreshConnectionStatus() }
+        }
+
+        // Automatically handle discovered TVs (update DHCP IP when paired, or auto-pair once when unpaired).
+        viewModelScope.launch {
+            discoveredTvs.collect { devices ->
+                if (!isAppInForeground || controlReady.value || devices.isEmpty()) return@collect
+                if (!wifiController.isWifiConnected()) return@collect
+
+                val savedName = pairedName.value.trim()
+                val preferred = devices.firstOrNull {
+                    savedName.isNotBlank() && it.serviceName.equals(savedName, ignoreCase = true)
+                } ?: devices.firstOrNull {
+                    it.serviceName.contains("lumio", ignoreCase = true)
+                } ?: if (savedName.isBlank()) devices.firstOrNull() else null
+
+                if (preferred == null) return@collect
+
+                if (wifiController.hasSavedPairing()) {
+                    if (preferred.host != pairedHost.value) {
+                        wifiController.updatePairedHost(preferred.host, preferred.serviceName)
+                        healthMonitor.addLog(
+                            DiagnosticSeverity.INFO,
+                            "AutoConnect",
+                            "TV IP updated via discovery",
+                            "Preserved saved pairing credentials",
+                        )
+                        scheduleQuietReconnect()
+                    } else if (!controlConnected.value) {
+                        scheduleQuietReconnect()
+                    }
+                } else if (pairingState.value is PairingState.Idle && !autoPairAttemptedHosts.contains(preferred.host)) {
+                    autoPairAttemptedHosts.add(preferred.host)
+                    _remoteFeedback.value = "Connecting to ${preferred.serviceName}…"
+                    startPairing(preferred.host)
+                }
+            }
+        }
+
+        // React to Wi-Fi availability changes cleanly.
+        wifiController.registerWifiNetworkCallback(
+            onWifiAvailable = {
+                viewModelScope.launch {
+                    refreshNetworkStatus()
+                    if (isAppInForeground) {
+                        ensureAutoConnect()
+                    }
+                }
+            },
+            onWifiLost = {
+                viewModelScope.launch {
+                    reconnectJob?.cancel()
+                    reconnectJob = null
+                    _isReconnecting.value = false
+                    wifiController.discoveryManager.stopDiscovery()
+                    _connectionStatus.value = TvConnectionStatus.OFFLINE
+                    _remoteFeedback.value = "Offline — Wi-Fi disconnected"
+                    healthMonitor.updateWifiHealth(HealthIndicator.RED, "Wi-Fi disconnected")
+                    healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Offline")
+                }
+            },
+        )
+
         refreshNetworkStatus()
+        ensureAutoConnect()
+    }
+
+    private fun refreshConnectionStatus() {
+        _connectionStatus.value = when {
+            controlReady.value -> TvConnectionStatus.ONLINE
+            controlConnected.value || _isReconnecting.value || pairingState.value is PairingState.Probing ->
+                TvConnectionStatus.CONNECTING
+            else -> TvConnectionStatus.OFFLINE
+        }
+    }
+
+    private fun ensureAutoConnect() {
+        if (!wifiController.isWifiConnected()) {
+            _connectionStatus.value = TvConnectionStatus.OFFLINE
+            _remoteFeedback.value = "Offline — connect to Wi-Fi"
+            return
+        }
+        if (controlReady.value) {
+            _connectionStatus.value = TvConnectionStatus.ONLINE
+            return
+        }
         if (wifiController.hasSavedPairing()) {
+            if (!isDiscovering.value) {
+                wifiController.discoveryManager.startDiscovery()
+            }
             scheduleQuietReconnect()
+        } else {
+            if (!isDiscovering.value && pairingState.value is PairingState.Idle) {
+                _connectionStatus.value = TvConnectionStatus.CONNECTING
+                _remoteFeedback.value = "Searching for Lumio TV…"
+                wifiController.discoveryManager.startDiscovery()
+            }
         }
     }
 
@@ -137,15 +269,28 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setHapticStrength(strength: HapticStrength) {
         _hapticStrength.value = strength
-        prefs.edit().putString("haptic_strength", strength.name).apply()
+        val editor = prefs.edit().putString("haptic_strength", strength.name)
+        if (strength != HapticStrength.OFF) {
+            editor.putString("last_nonzero_haptic_strength", strength.name)
+        }
+        editor.apply()
+    }
+
+    fun setVibrationEnabled(enabled: Boolean) {
+        if (enabled) {
+            val raw = prefs.getString("last_nonzero_haptic_strength", HapticStrength.VERY_LIGHT.name)
+            val restored = HapticStrength.entries.firstOrNull { it.name == raw && it != HapticStrength.OFF }
+                ?: HapticStrength.VERY_LIGHT
+            setHapticStrength(restored)
+        } else {
+            setHapticStrength(HapticStrength.OFF)
+        }
     }
 
     fun onAppResumed() {
         isAppInForeground = true
         refreshNetworkStatus()
-        if (wifiController.hasSavedPairing() && !controlConnected.value) {
-            scheduleQuietReconnect()
-        }
+        ensureAutoConnect()
     }
 
     fun onAppPaused() {
@@ -153,6 +298,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         voiceHelper.stop()
         reconnectJob?.cancel()
         reconnectJob = null
+        wifiController.discoveryManager.stopDiscovery()
         _isReconnecting.value = false
     }
 
@@ -165,35 +311,41 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         connectionManager.updateWifiAvailability(wifiConnected)
 
         when {
-            controlConnected.value ->
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to ${pairedHost.value}:6466")
+            controlReady.value ->
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Online")
+            controlConnected.value || _isReconnecting.value ->
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
             wifiController.hasSavedPairing() ->
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting… (${pairedHost.value})")
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Offline — saved pairing kept")
             else ->
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Not paired yet")
         }
+        refreshConnectionStatus()
     }
 
     fun scheduleQuietReconnect() {
-        if (!wifiController.hasSavedPairing() || controlConnected.value) return
+        if (!wifiController.hasSavedPairing() || controlReady.value) return
         if (reconnectJob?.isActive == true) return
 
         reconnectJob = viewModelScope.launch {
             _isReconnecting.value = true
-            _remoteFeedback.value = "Reconnecting…"
-            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting…")
+            _connectionStatus.value = TvConnectionStatus.CONNECTING
+            _remoteFeedback.value = "Connecting…"
+            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
 
-            val delaysMs = listOf(0L, 1_000L, 2_000L, 4_000L, 8_000L, 12_000L)
+            val delaysMs = listOf(0L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
             for ((index, waitMs) in delaysMs.withIndex()) {
-                if (!isAppInForeground || controlConnected.value || !wifiController.hasSavedPairing()) break
+                if (!isAppInForeground || controlReady.value || !wifiController.hasSavedPairing()) break
                 if (waitMs > 0L) delay(waitMs)
 
                 if (!wifiController.isWifiConnected()) {
                     healthMonitor.updateWifiHealth(HealthIndicator.RED, "Waiting for Wi-Fi…")
-                    _remoteFeedback.value = "Reconnecting… (waiting for Wi-Fi)"
+                    _remoteFeedback.value = "Offline — waiting for Wi-Fi"
+                    _connectionStatus.value = TvConnectionStatus.OFFLINE
                     continue
                 }
 
+                _connectionStatus.value = TvConnectionStatus.CONNECTING
                 healthMonitor.recordRecoveryAttempt()
                 val host = wifiController.getSavedPairedHost()
                 val result = try {
@@ -203,16 +355,26 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 if (result.isSuccess) {
+                    // Wait briefly for the V2 protocol handshake (RM_SET_ACTIVE/RM_START) to mark controlReady = true.
+                    repeat(10) {
+                        if (controlReady.value) return@repeat
+                        delay(150L)
+                    }
                     _isReconnecting.value = false
-                    _remoteFeedback.value = "Connected to $host"
-                    _wifiFeedback.value = "Connected to $host:6466 — remote commands active."
-                    healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to $host:6466")
-                    healthMonitor.addLog(
-                        DiagnosticSeverity.INFO,
-                        "AutoReconnect",
-                        "Reconnected silently on attempt ${index + 1}",
-                        "Restored control session without re-pairing",
-                    )
+                    if (controlReady.value) {
+                        _connectionStatus.value = TvConnectionStatus.ONLINE
+                        _remoteFeedback.value = "Connected"
+                        _wifiFeedback.value = "Connected — remote commands active."
+                        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Online")
+                        healthMonitor.addLog(
+                            DiagnosticSeverity.INFO,
+                            "AutoReconnect",
+                            "Reconnected silently on attempt ${index + 1}",
+                            "Restored control session without re-pairing",
+                        )
+                    } else {
+                        _remoteFeedback.value = "Connecting…"
+                    }
                     return@launch
                 }
 
@@ -226,9 +388,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             _isReconnecting.value = false
-            if (!controlConnected.value) {
-                _remoteFeedback.value = "Could not reach TV — tap status to retry."
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.RED, "Offline — saved pairing kept")
+            if (!controlReady.value) {
+                _connectionStatus.value = TvConnectionStatus.OFFLINE
+                _remoteFeedback.value = "Offline — tap status to retry."
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Offline — saved pairing kept")
             }
         }
     }
@@ -244,10 +407,11 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
         if (!controlConnected.value) {
             if (wifiController.hasSavedPairing()) {
-                _remoteFeedback.value = "Reconnecting…"
-                scheduleQuietReconnect()
+                _remoteFeedback.value = "Connecting…"
+                ensureAutoConnect()
             } else {
-                _remoteFeedback.value = "Not paired yet. Open Settings → Wi-Fi Pairing."
+                _remoteFeedback.value = "Offline — waiting for Lumio TV."
+                ensureAutoConnect()
             }
             return
         }
@@ -544,10 +708,12 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         reconnectJob?.cancel()
         reconnectJob = null
         _isReconnecting.value = false
+        autoPairAttemptedHosts.clear()
         wifiController.forgetPairing()
+        _connectionStatus.value = TvConnectionStatus.OFFLINE
         _wifiFeedback.value = "Saved pairing cleared. Tap Start Pairing to pair again."
-        _remoteFeedback.value = "Not paired yet. Open Settings → Wi-Fi Pairing."
-        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Unpaired")
+        _remoteFeedback.value = "Offline — waiting for Lumio TV."
+        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Offline")
     }
 
     fun updateTestCase(id: Int, status: TestResultStatus) {

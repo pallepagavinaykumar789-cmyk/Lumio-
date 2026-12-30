@@ -2,7 +2,9 @@ package com.lumio.tvremote.wifi
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,6 +46,9 @@ class WifiRemoteController(context: Context) {
     private val _controlConnected = MutableStateFlow(false)
     val controlConnected: StateFlow<Boolean> = _controlConnected.asStateFlow()
 
+    private val _controlReady = MutableStateFlow(false)
+    val controlReady: StateFlow<Boolean> = _controlReady.asStateFlow()
+
     private val _lastProtocolEvent = MutableStateFlow<String?>(null)
     val lastProtocolEvent: StateFlow<String?> = _lastProtocolEvent.asStateFlow()
 
@@ -58,6 +63,7 @@ class WifiRemoteController(context: Context) {
 
     private var onUnexpectedDisconnect: ((reason: String) -> Unit)? = null
     private var onRemoteError: ((detail: String) -> Unit)? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     fun setDisconnectListener(listener: (reason: String) -> Unit) {
         onUnexpectedDisconnect = listener
@@ -150,6 +156,49 @@ class WifiRemoteController(context: Context) {
         return result
     }
 
+    fun registerWifiNetworkCallback(
+        onWifiAvailable: () -> Unit,
+        onWifiLost: () -> Unit,
+    ) {
+        val cm = connectivityManager ?: return
+        unregisterWifiNetworkCallback()
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = onWifiAvailable()
+            override fun onLost(network: Network) = onWifiLost()
+        }
+        wifiCallback = callback
+        try {
+            cm.registerNetworkCallback(request, callback)
+        } catch (_: Exception) {
+            wifiCallback = null
+        }
+    }
+
+    fun unregisterWifiNetworkCallback() {
+        val cb = wifiCallback ?: return
+        wifiCallback = null
+        try {
+            connectivityManager?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun updatePairedHost(newHost: String, displayName: String? = null) {
+        val clean = newHost.trim()
+        if (clean.isBlank() || !hasSavedPairing()) return
+        val editor = prefs.edit().putString(KEY_PAIRED_HOST, clean)
+        if (!displayName.isNullOrBlank()) {
+            editor.putString(KEY_PAIRED_NAME, displayName)
+            _pairedName.value = displayName
+        }
+        editor.apply()
+        _pairedHost.value = clean
+        _targetHost.value = clean
+    }
+
     suspend fun connectControl(host: String = _pairedHost.value): Result<Unit> {
         val clean = host.trim()
         if (clean.isBlank()) {
@@ -162,11 +211,19 @@ class WifiRemoteController(context: Context) {
             callbacks = AndroidTvV2Client.ControlCallbacks(
                 onConnected = {
                     _controlConnected.value = true
+                    _controlReady.value = false
                     _pairingState.value = PairingState.Paired(it)
-                    _lastProtocolEvent.value = "Connected to $it:6466"
+                    _lastProtocolEvent.value = "Authenticating with $it…"
+                },
+                onReady = {
+                    _controlConnected.value = true
+                    _controlReady.value = true
+                    _pairingState.value = PairingState.Paired(it)
+                    _lastProtocolEvent.value = "Online ($it:6466)"
                 },
                 onDisconnected = { reason ->
                     _controlConnected.value = false
+                    _controlReady.value = false
                     _imeState.value = AndroidTvV2Client.ImeState(focused = false)
                     _lastProtocolEvent.value = "Disconnected: $reason"
                     if (hasSavedPairing()) {
@@ -219,13 +276,16 @@ class WifiRemoteController(context: Context) {
         _volumeState.value = null
         _imeState.value = AndroidTvV2Client.ImeState(focused = false)
         _controlConnected.value = false
+        _controlReady.value = false
         _pairingState.value = PairingState.Idle
     }
 
     fun cleanup() {
+        unregisterWifiNetworkCallback()
         discoveryManager.stopDiscovery()
         v2Client.closeAll()
         _controlConnected.value = false
+        _controlReady.value = false
     }
 
     companion object {

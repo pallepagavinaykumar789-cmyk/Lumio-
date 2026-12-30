@@ -67,6 +67,7 @@ class AndroidTvV2Client(
 
     data class ControlCallbacks(
         val onConnected: (host: String) -> Unit,
+        val onReady: (host: String) -> Unit = {},
         val onDisconnected: (reason: String) -> Unit,
         val onEvent: (message: String) -> Unit,
         val onCurrentApp: (packageName: String) -> Unit = {},
@@ -209,6 +210,14 @@ class AndroidTvV2Client(
             callbacks.onConnected(cleanHost)
 
             controlReaderJob = scope.launch {
+                var readyNotified = false
+                var configureSent = false
+                fun notifyReadyOnce() {
+                    if (!readyNotified) {
+                        readyNotified = true
+                        callbacks.onReady(cleanHost)
+                    }
+                }
                 try {
                     while (isActive && !socket.isClosed) {
                         val frame = ProtobufLite.readDelimitedFrame(input) ?: break
@@ -220,18 +229,24 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.4.0",
+                                        appVersion = "0.8.0",
                                     ),
                                 )
+                                configureSent = true
                                 callbacks.onEvent("TV configure handshake acknowledged")
                             }
                             ProtobufLite.has(msg, RM_SET_ACTIVE) -> {
                                 sendControlRaw(buildRemoteSetActive())
                                 callbacks.onEvent("TV remote session active")
+                                notifyReadyOnce()
+                            }
+                            ProtobufLite.has(msg, RM_START) -> {
+                                if (configureSent) notifyReadyOnce()
                             }
                             ProtobufLite.has(msg, RM_PING_REQUEST) -> {
                                 val ping = ProtobufLite.getMessage(msg, RM_PING_REQUEST) ?: emptyMap()
                                 sendControlRaw(buildRemotePingResponse(ProtobufLite.getVarint(ping, 1)))
+                                if (configureSent) notifyReadyOnce()
                             }
                             ProtobufLite.has(msg, RM_SET_VOLUME_LEVEL) -> {
                                 val vol = ProtobufLite.getMessage(msg, RM_SET_VOLUME_LEVEL) ?: emptyMap()
@@ -520,6 +535,7 @@ class AndroidTvV2Client(
         private const val RM_IME_KEY_INJECT = 20
         private const val RM_IME_BATCH_EDIT = 21
         private const val RM_IME_SHOW_REQUEST = 22
+        private const val RM_START = 40
         private const val RM_SET_VOLUME_LEVEL = 50
         private const val RM_APP_LINK_LAUNCH_REQUEST = 90
 

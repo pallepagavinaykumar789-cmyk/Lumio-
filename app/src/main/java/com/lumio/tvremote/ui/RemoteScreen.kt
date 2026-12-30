@@ -63,6 +63,7 @@ import com.lumio.tvremote.ui.theme.LumioRed
 import com.lumio.tvremote.ui.theme.LumioYellow
 import com.lumio.tvremote.util.HapticStrength
 import com.lumio.tvremote.util.RemoteHaptics
+import com.lumio.tvremote.vm.TvConnectionStatus
 import com.lumio.tvremote.wifi.AndroidTvV2Client
 
 // Minimal dark remote palette with subtle orange nav accents and blue microphone icon
@@ -77,10 +78,9 @@ private val TldrBrandAmber = Color(0xFFFFB800)
 
 @Composable
 fun RemoteScreen(
-    controlConnected: Boolean,
-    isReconnecting: Boolean,
+    connectionStatus: TvConnectionStatus,
     pairedName: String,
-    pairedHost: String,
+    hasSavedPairing: Boolean,
     volumeState: AndroidTvV2Client.VolumeState?,
     feedback: String,
     isVoiceListening: Boolean,
@@ -101,18 +101,12 @@ fun RemoteScreen(
         onAction(action)
     }
 
-    val statusDotColor = when {
-        controlConnected -> LumioGreen
-        isReconnecting -> LumioYellow
-        pairedHost.isNotBlank() -> LumioRed
-        else -> LumioGrey
+    val statusDotColor = when (connectionStatus) {
+        TvConnectionStatus.ONLINE -> LumioGreen
+        TvConnectionStatus.CONNECTING -> LumioYellow
+        TvConnectionStatus.OFFLINE -> LumioGrey
     }
-    val statusText = when {
-        controlConnected -> "Connected"
-        isReconnecting -> "Reconnecting…"
-        pairedHost.isNotBlank() -> "Disconnected"
-        else -> "Not paired"
-    }
+    val statusText = connectionStatus.label
 
     if (isVoiceListening) {
         AlertDialog(
@@ -145,7 +139,7 @@ fun RemoteScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. TOP CONNECTION PANEL (Compact rounded black panel)
+            // 1. TOP CONNECTION PANEL (Compact rounded black panel — no IP address shown)
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = PanelBlack,
@@ -160,47 +154,41 @@ fun RemoteScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                when {
-                                    pairedHost.isBlank() -> onOpenWifi()
-                                    !controlConnected -> {
-                                        RemoteHaptics.triggerTap(view, hapticStrength)
-                                        onRetryConnect()
-                                    }
+                                if (connectionStatus != TvConnectionStatus.ONLINE) {
+                                    RemoteHaptics.triggerTap(view, hapticStrength)
+                                    if (hasSavedPairing) onRetryConnect() else onOpenWifi()
                                 }
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = if (pairedName.isNotBlank()) pairedName else "Lumio TV",
+                                color = Color.White,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
+                                        .size(7.dp)
                                         .background(statusDotColor, CircleShape),
-                                )
-                                Text(
-                                    text = if (pairedName.isNotBlank()) pairedName else "Lumio TV",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
                                 )
                                 Text(
                                     text = statusText,
                                     color = statusDotColor,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = pairedHost.ifBlank { "Tap Wi-Fi tab to pair" },
-                                color = Color.White.copy(alpha = 0.55f),
-                                fontSize = 12.sp,
-                            )
                         }
 
                         IconButton(
