@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lumio.tvremote.core.CommandGuard
@@ -15,14 +16,20 @@ import com.lumio.tvremote.core.HealthIndicator
 import com.lumio.tvremote.core.HealthMonitor
 import com.lumio.tvremote.core.RemoteAction
 import com.lumio.tvremote.core.TestResultStatus
+import com.lumio.tvremote.ui.VoiceAssistantPhase
+import com.lumio.tvremote.ui.VoiceAssistantUiState
 import com.lumio.tvremote.ui.theme.ThemeMode
+import com.lumio.tvremote.util.AssistantAnswer
 import com.lumio.tvremote.util.HapticStrength
+import com.lumio.tvremote.util.LiveAssistantDataSource
 import com.lumio.tvremote.util.VoiceSearchHelper
+import com.lumio.tvremote.util.VoiceTtsHelper
 import com.lumio.tvremote.wifi.AndroidTvV2Client
 import com.lumio.tvremote.wifi.DiscoveredTv
 import com.lumio.tvremote.wifi.PairingState
 import com.lumio.tvremote.wifi.TvEndpointProbe
 import com.lumio.tvremote.wifi.TvKeyCode
+import com.lumio.tvremote.wifi.VoiceAssistantRouter
 import com.lumio.tvremote.wifi.WifiRemoteController
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -68,6 +75,12 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _pendingVoiceQuery = MutableStateFlow<String?>(null)
     val pendingVoiceQuery: StateFlow<String?> = _pendingVoiceQuery.asStateFlow()
 
+    private val _spokenRepliesEnabled = MutableStateFlow(prefs.getBoolean("assistant_tts_enabled", true))
+    val spokenRepliesEnabled: StateFlow<Boolean> = _spokenRepliesEnabled.asStateFlow()
+
+    private val _assistantState = MutableStateFlow(VoiceAssistantUiState())
+    val assistantState: StateFlow<VoiceAssistantUiState> = _assistantState.asStateFlow()
+
     private val _isReconnecting = MutableStateFlow(false)
     val isReconnecting: StateFlow<Boolean> = _isReconnecting.asStateFlow()
 
@@ -100,18 +113,42 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val imeState: StateFlow<AndroidTvV2Client.ImeState> = wifiController.imeState
 
     private var reconnectJob: Job? = null
+    private var assistantJob: Job? = null
     private var isAppInForeground: Boolean = true
     private val autoPairAttemptedHosts = mutableSetOf<String>()
+    private var lastAssistantQuery: String = ""
+    private var lastAssistantQueryAtMs: Long = 0L
+    private var pendingLocalWeatherQuery: VoiceAssistantRouter.AssistantIntent.WeatherQuery? = null
+
+    private val ttsHelper = VoiceTtsHelper(context)
 
     private val voiceHelper = VoiceSearchHelper(
         context = context,
-        onListeningChanged = { listening -> _voiceListening.value = listening },
-        onPartialText = { partial -> _voicePartialText.value = partial },
+        onListeningChanged = { listening ->
+            _voiceListening.value = listening
+            if (listening && _assistantState.value.visible) {
+                _assistantState.update { it.copy(phase = VoiceAssistantPhase.LISTENING, errorText = null) }
+            }
+        },
+        onPartialText = { partial ->
+            _voicePartialText.value = partial
+            if (_assistantState.value.visible && _assistantState.value.phase == VoiceAssistantPhase.LISTENING) {
+                _assistantState.update { it.copy(transcript = partial) }
+            }
+        },
         onFinalText = { spoken -> handleRecognizedVoiceQuery(spoken) },
         onError = { err ->
             _voicePartialText.value = ""
             _remoteFeedback.value = err
-            healthMonitor.addLog(DiagnosticSeverity.WARN, "VoiceSearch", err, "No crash")
+            if (_assistantState.value.visible) {
+                _assistantState.update {
+                    it.copy(
+                        phase = VoiceAssistantPhase.ERROR,
+                        errorText = err,
+                    )
+                }
+            }
+            healthMonitor.addLog(DiagnosticSeverity.WARN, "VoiceAssistant", err, "No crash")
         },
     )
 
@@ -296,6 +333,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     fun onAppPaused() {
         isAppInForeground = false
         voiceHelper.stop()
+        ttsHelper.stop()
         reconnectJob?.cancel()
         reconnectJob = null
         wifiController.discoveryManager.stopDiscovery()
@@ -554,26 +592,84 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         _remoteFeedback.value = "Saved TLDR target: $cleaned"
     }
 
+    fun toggleSpokenReplies() {
+        val next = !_spokenRepliesEnabled.value
+        _spokenRepliesEnabled.value = next
+        prefs.edit().putBoolean("assistant_tts_enabled", next).apply()
+        if (!next) ttsHelper.stop()
+    }
+
     fun onVoicePermissionResult(granted: Boolean) {
         if (!granted) {
             _voiceListening.value = false
-            _remoteFeedback.value = "Microphone permission denied. Voice search needs RECORD_AUDIO."
+            val msg = "Microphone permission denied. Allow RECORD_AUDIO to use the voice assistant."
+            _remoteFeedback.value = msg
+            _assistantState.value = VoiceAssistantUiState(
+                visible = true,
+                phase = VoiceAssistantPhase.ERROR,
+                errorText = msg,
+            )
             return
         }
-        if (!controlConnected.value) {
-            _voiceListening.value = false
-            _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
-            if (wifiController.hasSavedPairing()) scheduleQuietReconnect()
-            return
-        }
+        ttsHelper.stop()
         _voicePartialText.value = ""
+        _assistantState.value = VoiceAssistantUiState(
+            visible = true,
+            phase = VoiceAssistantPhase.LISTENING,
+            transcript = "",
+        )
         voiceHelper.start()
     }
 
     fun cancelVoiceSearch() {
         voiceHelper.stop()
+        ttsHelper.stop()
+        assistantJob?.cancel()
+        assistantJob = null
         _voicePartialText.value = ""
-        _remoteFeedback.value = "Voice search cancelled."
+        _assistantState.value = VoiceAssistantUiState(visible = false)
+        _remoteFeedback.value = "Voice assistant closed."
+    }
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        val pending = pendingLocalWeatherQuery
+        pendingLocalWeatherQuery = null
+        if (!granted) {
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "Location permission skipped",
+                    body = "No problem! Just say a city name, like \"What is the weather in Hyderabad?\"",
+                    spokenText = "No problem. Say a city name, like weather in Hyderabad.",
+                    source = "Open-Meteo",
+                    dateLabel = "",
+                ),
+            )
+            return
+        }
+        if (pending != null) {
+            assistantJob?.cancel()
+            assistantJob = viewModelScope.launch {
+                _assistantState.update { it.copy(phase = VoiceAssistantPhase.PROCESSING) }
+                val answer = LiveAssistantDataSource.fetchWeather(context, pending.city, pending.asksTomorrow)
+                showAssistantAnswer(answer)
+            }
+        }
+    }
+
+    fun runAssistantTextQuery(query: String) {
+        voiceHelper.stop()
+        processVoiceQuery(query, bypassDebounce = true)
+    }
+
+    fun openExternalUrl(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            _remoteFeedback.value = "Could not open browser: ${e.message ?: "unknown error"}"
+        }
     }
 
     fun dismissVoicePreview() {
@@ -597,8 +693,207 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun handleRecognizedVoiceQuery(spoken: String) {
         _voicePartialText.value = ""
-        _pendingVoiceQuery.value = spoken
-        _remoteFeedback.value = "Recognized: \"$spoken\" — edit or tap Search on TV."
+        processVoiceQuery(spoken, bypassDebounce = false)
+    }
+
+    private fun processVoiceQuery(spoken: String, bypassDebounce: Boolean) {
+        val cleaned = spoken.trim()
+        if (cleaned.isEmpty()) return
+
+        // Prevent duplicate accidental executions within 1.5s
+        val now = System.currentTimeMillis()
+        if (!bypassDebounce &&
+            cleaned.equals(lastAssistantQuery, ignoreCase = true) &&
+            now - lastAssistantQueryAtMs < 1_500L
+        ) {
+            return
+        }
+        lastAssistantQuery = cleaned
+        lastAssistantQueryAtMs = now
+
+        _assistantState.value = VoiceAssistantUiState(
+            visible = true,
+            phase = VoiceAssistantPhase.PROCESSING,
+            transcript = cleaned,
+        )
+
+        val intent = VoiceAssistantRouter.route(cleaned)
+        assistantJob?.cancel()
+        assistantJob = viewModelScope.launch {
+            when (intent) {
+                is VoiceAssistantRouter.AssistantIntent.WeatherQuery -> {
+                    val answer = LiveAssistantDataSource.fetchWeather(context, intent.city, intent.asksTomorrow)
+                    if (answer.needsLocationPermission) {
+                        pendingLocalWeatherQuery = intent
+                    }
+                    showAssistantAnswer(answer)
+                }
+                is VoiceAssistantRouter.AssistantIntent.NewsQuery -> {
+                    val answer = LiveAssistantDataSource.fetchNews(intent.topic)
+                    showAssistantAnswer(answer)
+                }
+                is VoiceAssistantRouter.AssistantIntent.MovieInfoQuery -> {
+                    val answer = LiveAssistantDataSource.fetchMovieInfo(intent.query)
+                    showAssistantAnswer(answer)
+                }
+                is VoiceAssistantRouter.AssistantIntent.GeneralKnowledge -> {
+                    val answer = LiveAssistantDataSource.fetchGeneralKnowledge(intent.query)
+                    showAssistantAnswer(answer)
+                }
+                is VoiceAssistantRouter.AssistantIntent.YouTubeSearch -> {
+                    executeYouTubeAssistantSearch(intent)
+                }
+                is VoiceAssistantRouter.AssistantIntent.TvControl -> {
+                    executeTvAssistantControl(intent.action)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeYouTubeAssistantSearch(intent: VoiceAssistantRouter.AssistantIntent.YouTubeSearch) {
+        if (!controlConnected.value) {
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "TV is offline",
+                    body = "Turn on your Lumio TV on the same Wi-Fi to search YouTube for \"${intent.query}\". General questions still work while the TV is offline.",
+                    spokenText = "Your Lumio TV is offline. Please turn it on to search YouTube.",
+                    source = "Lumio TV Remote",
+                    dateLabel = "Wi-Fi V2",
+                    isError = true,
+                ),
+            )
+            ensureAutoConnect()
+            return
+        }
+
+        val res = try {
+            wifiController.launchAppLink(intent.youtubeSearchUri)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        res.onSuccess {
+            val note = "Sent YouTube TV search for \"${intent.query}\". (Android TV Remote V2 opens the search results on your TV; it cannot auto-click play or verify on-screen playback.)"
+            _remoteFeedback.value = "Sent YouTube search: \"${intent.query}\""
+            healthMonitor.recordSuccessfulCommand("Assistant YouTube: ${intent.query}")
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "Opened YouTube search on TV",
+                    body = note,
+                    spokenText = "Opened YouTube search for ${intent.query} on your TV.",
+                    source = "Android TV Remote V2",
+                    dateLabel = "Sent to TV",
+                ),
+            )
+        }.onFailure { err ->
+            val msg = "Could not reach TV YouTube: ${err.message ?: "Socket error"}"
+            _remoteFeedback.value = msg
+            healthMonitor.recordCommandFailure("Assistant YouTube", msg)
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "YouTube command failed",
+                    body = msg,
+                    spokenText = "Sorry, I could not send the YouTube search to your TV.",
+                    source = "Android TV Remote V2",
+                    dateLabel = "Error",
+                    isError = true,
+                ),
+            )
+        }
+    }
+
+    private suspend fun executeTvAssistantControl(action: VoiceAssistantRouter.TvAssistantAction) {
+        if (!controlConnected.value) {
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "TV is offline",
+                    body = "Turn on your Lumio TV on the same Wi-Fi to run \"${action.label}\". General questions like weather and news still work offline.",
+                    spokenText = "Your Lumio TV is offline. I cannot run ${action.label} right now.",
+                    source = "Lumio TV Remote",
+                    dateLabel = "Wi-Fi V2",
+                    isError = true,
+                ),
+            )
+            ensureAutoConnect()
+            return
+        }
+
+        val sendResult: Result<Unit> = try {
+            when (action) {
+                VoiceAssistantRouter.TvAssistantAction.OPEN_NETFLIX ->
+                    wifiController.launchAppLink("https://www.netflix.com/title/80018499")
+                VoiceAssistantRouter.TvAssistantAction.OPEN_YOUTUBE ->
+                    wifiController.launchAppLink("https://www.youtube.com")
+                VoiceAssistantRouter.TvAssistantAction.OPEN_PRIME ->
+                    wifiController.launchAppLink("https://www.primevideo.com")
+                VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR -> {
+                    val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                    val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
+                    wifiController.launchAppLink(link)
+                }
+                VoiceAssistantRouter.TvAssistantAction.OPEN_LIVE_TV -> wifiController.sendKey(TvKeyCode.GUIDE)
+                VoiceAssistantRouter.TvAssistantAction.GO_HOME -> wifiController.sendKey(TvKeyCode.HOME)
+                VoiceAssistantRouter.TvAssistantAction.GO_BACK -> wifiController.sendKey(TvKeyCode.BACK)
+                VoiceAssistantRouter.TvAssistantAction.VOLUME_UP -> wifiController.sendKey(TvKeyCode.VOLUME_UP)
+                VoiceAssistantRouter.TvAssistantAction.VOLUME_DOWN -> wifiController.sendKey(TvKeyCode.VOLUME_DOWN)
+                VoiceAssistantRouter.TvAssistantAction.MUTE -> wifiController.sendKey(TvKeyCode.VOLUME_MUTE)
+                VoiceAssistantRouter.TvAssistantAction.PAUSE -> wifiController.sendKey(TvKeyCode.MEDIA_PLAY_PAUSE)
+                VoiceAssistantRouter.TvAssistantAction.RESUME -> wifiController.sendKey(TvKeyCode.MEDIA_PLAY_PAUSE)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+        sendResult.onSuccess {
+            val isApp = action == VoiceAssistantRouter.TvAssistantAction.OPEN_NETFLIX ||
+                action == VoiceAssistantRouter.TvAssistantAction.OPEN_YOUTUBE ||
+                action == VoiceAssistantRouter.TvAssistantAction.OPEN_PRIME ||
+                action == VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR
+            val desc = if (isApp) {
+                "Sent launch command for ${action.label} to your TV. (The TV protocol does not confirm whether the app finished loading.)"
+            } else {
+                "Sent ${action.label} command to your Lumio TV."
+            }
+            _remoteFeedback.value = "Sent ${action.label}"
+            healthMonitor.recordSuccessfulCommand("Assistant: ${action.label}")
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "Sent: ${action.label}",
+                    body = desc,
+                    spokenText = "Done, sent ${action.label} to your TV.",
+                    source = "Android TV Remote V2",
+                    dateLabel = "Sent to TV",
+                ),
+            )
+        }.onFailure { err ->
+            val msg = "Failed to send ${action.label}: ${err.message ?: "Socket error"}"
+            _remoteFeedback.value = msg
+            healthMonitor.recordCommandFailure("Assistant TV", msg)
+            showAssistantAnswer(
+                AssistantAnswer(
+                    headline = "TV command failed",
+                    body = msg,
+                    spokenText = "Sorry, failed to send ${action.label}.",
+                    source = "Android TV Remote V2",
+                    dateLabel = "Error",
+                    isError = true,
+                ),
+            )
+        }
+    }
+
+    private fun showAssistantAnswer(answer: AssistantAnswer) {
+        _assistantState.update {
+            it.copy(
+                visible = true,
+                phase = if (answer.isError) VoiceAssistantPhase.ERROR else VoiceAssistantPhase.RESULT,
+                answer = answer,
+                errorText = if (answer.isError) answer.body else null,
+            )
+        }
+        _remoteFeedback.value = answer.headline
+        if (_spokenRepliesEnabled.value) {
+            ttsHelper.speak(answer.spokenText)
+        }
     }
 
     private fun mapActionToTvKey(action: RemoteAction): TvKeyCode? = when (action) {
@@ -768,6 +1063,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     override fun onCleared() {
         super.onCleared()
         voiceHelper.stop()
+        ttsHelper.shutdown()
+        assistantJob?.cancel()
         reconnectJob?.cancel()
         wifiController.cleanup()
     }

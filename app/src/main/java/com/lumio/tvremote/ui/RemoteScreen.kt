@@ -108,22 +108,6 @@ fun RemoteScreen(
     }
     val statusText = connectionStatus.label
 
-    if (isVoiceListening) {
-        AlertDialog(
-            onDismissRequest = onCancelVoiceSearch,
-            title = { Text("Listening…") },
-            text = {
-                Text(
-                    voicePartialText.ifBlank { "Speak your TV search command now." },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = onCancelVoiceSearch) { Text("Cancel") }
-            },
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()

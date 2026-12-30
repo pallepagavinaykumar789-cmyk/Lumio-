@@ -53,6 +53,7 @@ import com.lumio.tvremote.ui.AppsScreen
 import com.lumio.tvremote.ui.KeyboardScreen
 import com.lumio.tvremote.ui.RemoteScreen
 import com.lumio.tvremote.ui.SettingsScreen
+import com.lumio.tvremote.ui.VoiceAssistantDialog
 import com.lumio.tvremote.ui.WifiConnectScreen
 import com.lumio.tvremote.ui.theme.LumioTheme
 import com.lumio.tvremote.vm.LumioRemoteViewModel
@@ -98,12 +99,20 @@ class MainActivity : ComponentActivity() {
                     vm.onVoicePermissionResult(granted)
                 }
 
+                val locationPermissionLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    vm.onLocationPermissionResult(granted)
+                }
+
                 val hapticStrength by vm.hapticStrength.collectAsState()
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
                 val voicePartialText by vm.voicePartialText.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
+                val assistantState by vm.assistantState.collectAsState()
+                val spokenRepliesEnabled by vm.spokenRepliesEnabled.collectAsState()
                 val connectionStatus by vm.connectionStatus.collectAsState()
                 val discoveredTvs by vm.discoveredTvs.collectAsState()
                 val isDiscovering by vm.isDiscovering.collectAsState()
@@ -121,6 +130,37 @@ class MainActivity : ComponentActivity() {
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
                 val testCases by vm.testCases.collectAsState()
+
+                VoiceAssistantDialog(
+                    state = assistantState,
+                    spokenRepliesEnabled = spokenRepliesEnabled,
+                    onToggleSpokenReplies = { vm.toggleSpokenReplies() },
+                    onRetryListen = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            vm.onVoicePermissionResult(true)
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onRunExampleQuery = { query -> vm.runAssistantTextQuery(query) },
+                    onRequestLocationPermission = {
+                        val hasLoc = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.ACCESS_COARSE_LOCATION,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasLoc) {
+                            vm.onLocationPermissionResult(true)
+                        } else {
+                            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        }
+                    },
+                    onOpenUrl = { url -> vm.openExternalUrl(url) },
+                    onDismiss = { vm.cancelVoiceSearch() },
+                )
 
                 // Editable confirmation dialog for phone speech-to-text before sending to TV
                 pendingVoiceQuery?.let { initialSpoken ->
