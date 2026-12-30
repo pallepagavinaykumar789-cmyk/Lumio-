@@ -60,6 +60,8 @@ enum class TvKeyCode(val label: String, val keyCode: Int) {
     TV("TV", 170),
     GUIDE("Live TV Guide", 172),
     SEARCH("Search", 84),
+    ASSIST("Assistant", 219),
+    VOICE_ASSIST("Voice Assistant", 231),
     ENTER("Enter", 66),
     DEL("Backspace", 67),
     FORWARD_DEL("Delete", 112),

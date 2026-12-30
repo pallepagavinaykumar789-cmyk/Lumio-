@@ -64,8 +64,13 @@ class WifiRemoteController(context: Context) {
     private val _imeState = MutableStateFlow(AndroidTvV2Client.ImeState(focused = false))
     val imeState: StateFlow<AndroidTvV2Client.ImeState> = _imeState.asStateFlow()
 
+    private val _tvVoiceSupported = MutableStateFlow(false)
+    val tvVoiceSupported: StateFlow<Boolean> = _tvVoiceSupported.asStateFlow()
+
     private var onUnexpectedDisconnect: ((reason: String) -> Unit)? = null
     private var onRemoteError: ((detail: String) -> Unit)? = null
+    private var onVoiceSessionBegin: ((sessionId: Int) -> Unit)? = null
+    private var onVoiceSessionEnd: ((sessionId: Int) -> Unit)? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
     fun setDisconnectListener(listener: (reason: String) -> Unit) {
@@ -74,6 +79,14 @@ class WifiRemoteController(context: Context) {
 
     fun setRemoteErrorListener(listener: (detail: String) -> Unit) {
         onRemoteError = listener
+    }
+
+    fun setVoiceSessionListeners(
+        onBegin: (sessionId: Int) -> Unit,
+        onEnd: (sessionId: Int) -> Unit,
+    ) {
+        onVoiceSessionBegin = onBegin
+        onVoiceSessionEnd = onEnd
     }
 
     fun getActiveWifiNetwork(): Network? {
@@ -288,6 +301,15 @@ class WifiRemoteController(context: Context) {
                 onRemoteError = { detail ->
                     onRemoteError?.invoke(detail)
                 },
+                onVoiceBegin = { sid ->
+                    onVoiceSessionBegin?.invoke(sid)
+                },
+                onVoiceEnd = { sid ->
+                    onVoiceSessionEnd?.invoke(sid)
+                },
+                onVoiceSupported = { supported ->
+                    _tvVoiceSupported.value = supported
+                },
             ),
         )
     }
@@ -295,6 +317,13 @@ class WifiRemoteController(context: Context) {
     suspend fun sendKey(keyCode: TvKeyCode): Result<Unit> = v2Client.sendKey(keyCode.keyCode)
 
     suspend fun launchAppLink(appLink: String): Result<Unit> = v2Client.launchAppLink(appLink)
+
+    suspend fun sendVoiceBegin(sessionId: Int): Result<Unit> = v2Client.sendVoiceBegin(sessionId)
+
+    suspend fun sendVoicePayload(sessionId: Int, samples: ByteArray): Result<Unit> =
+        v2Client.sendVoicePayload(sessionId, samples)
+
+    suspend fun sendVoiceEnd(sessionId: Int): Result<Unit> = v2Client.sendVoiceEnd(sessionId)
 
     suspend fun sendText(
         text: String,

@@ -82,6 +82,9 @@ class AndroidTvV2Client(
         val onVolumeChanged: (VolumeState) -> Unit = {},
         val onImeStateChanged: (ImeState) -> Unit = {},
         val onRemoteError: (detail: String) -> Unit = {},
+        val onVoiceBegin: (sessionId: Int) -> Unit = {},
+        val onVoiceEnd: (sessionId: Int) -> Unit = {},
+        val onVoiceSupported: (supported: Boolean) -> Unit = {},
     )
 
     private fun openBoundTlsSocket(
@@ -282,16 +285,26 @@ class AndroidTvV2Client(
                         val msg = ProtobufLite.decode(frame)
                         when {
                             ProtobufLite.has(msg, RM_CONFIGURE) -> {
+                                val cfg = ProtobufLite.getMessage(msg, RM_CONFIGURE) ?: emptyMap()
+                                val tvFeatures = ProtobufLite.getVarint(cfg, 1)
+                                val voiceBitSupported = (tvFeatures and FEATURE_VOICE) != 0L
+                                callbacks.onVoiceSupported(voiceBitSupported)
                                 sendControlRaw(
                                     buildRemoteConfigure(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.9.1",
+                                        appVersion = "0.11.0",
                                     ),
                                 )
                                 configureSent = true
-                                callbacks.onEvent("TV configure handshake acknowledged")
+                                callbacks.onEvent(
+                                    if (voiceBitSupported) {
+                                        "TV configure OK (voice streaming advertised)"
+                                    } else {
+                                        "TV configure OK (voice streaming not advertised)"
+                                    },
+                                )
                             }
                             ProtobufLite.has(msg, RM_SET_ACTIVE) -> {
                                 sendControlRaw(buildRemoteSetActive())
@@ -300,6 +313,18 @@ class AndroidTvV2Client(
                             }
                             ProtobufLite.has(msg, RM_START) -> {
                                 if (configureSent) notifyReadyOnce()
+                            }
+                            ProtobufLite.has(msg, RM_VOICE_BEGIN) -> {
+                                val vb = ProtobufLite.getMessage(msg, RM_VOICE_BEGIN) ?: emptyMap()
+                                val sid = ProtobufLite.getVarint(vb, 1).toInt()
+                                callbacks.onEvent("TV opened voice session #$sid")
+                                callbacks.onVoiceBegin(sid)
+                            }
+                            ProtobufLite.has(msg, RM_VOICE_END) -> {
+                                val ve = ProtobufLite.getMessage(msg, RM_VOICE_END) ?: emptyMap()
+                                val sid = ProtobufLite.getVarint(ve, 1).toInt()
+                                callbacks.onEvent("TV closed voice session #$sid")
+                                callbacks.onVoiceEnd(sid)
                             }
                             ProtobufLite.has(msg, RM_PING_REQUEST) -> {
                                 val ping = ProtobufLite.getMessage(msg, RM_PING_REQUEST) ?: emptyMap()
@@ -390,6 +415,15 @@ class AndroidTvV2Client(
 
     suspend fun launchAppLink(appLink: String): Result<Unit> =
         sendControlFrame(buildRemoteAppLinkLaunch(appLink))
+
+    suspend fun sendVoiceBegin(sessionId: Int): Result<Unit> =
+        sendControlFrame(buildRemoteVoiceBegin(sessionId))
+
+    suspend fun sendVoicePayload(sessionId: Int, samples: ByteArray): Result<Unit> =
+        sendControlFrame(buildRemoteVoicePayload(sessionId, samples))
+
+    suspend fun sendVoiceEnd(sessionId: Int): Result<Unit> =
+        sendControlFrame(buildRemoteVoiceEnd(sessionId))
 
     data class TextDeliveryResult(
         val method: String,
@@ -584,6 +618,8 @@ class AndroidTvV2Client(
         private const val PM_PAIRING_SECRET = 40
         private const val PM_PAIRING_SECRET_ACK = 41
 
+        private const val FEATURE_VOICE = 8L
+
         private const val RM_CONFIGURE = 1
         private const val RM_SET_ACTIVE = 2
         private const val RM_ERROR = 3
@@ -593,6 +629,9 @@ class AndroidTvV2Client(
         private const val RM_IME_KEY_INJECT = 20
         private const val RM_IME_BATCH_EDIT = 21
         private const val RM_IME_SHOW_REQUEST = 22
+        private const val RM_VOICE_BEGIN = 30
+        private const val RM_VOICE_PAYLOAD = 31
+        private const val RM_VOICE_END = 32
         private const val RM_START = 40
         private const val RM_SET_VOLUME_LEVEL = 50
         private const val RM_APP_LINK_LAUNCH_REQUEST = 90
@@ -667,6 +706,18 @@ class AndroidTvV2Client(
 
         internal fun buildRemoteAppLinkLaunch(appLink: String): ByteArray =
             ProtobufLite.Writer().message(RM_APP_LINK_LAUNCH_REQUEST, ProtobufLite.Writer().string(1, appLink)).toDelimitedByteArray()
+
+        internal fun buildRemoteVoiceBegin(sessionId: Int): ByteArray =
+            ProtobufLite.Writer().message(RM_VOICE_BEGIN, ProtobufLite.Writer().varint(1, sessionId.toLong())).toDelimitedByteArray()
+
+        internal fun buildRemoteVoicePayload(sessionId: Int, samples: ByteArray): ByteArray =
+            ProtobufLite.Writer().message(
+                RM_VOICE_PAYLOAD,
+                ProtobufLite.Writer().varint(1, sessionId.toLong()).bytes(2, samples),
+            ).toDelimitedByteArray()
+
+        internal fun buildRemoteVoiceEnd(sessionId: Int): ByteArray =
+            ProtobufLite.Writer().message(RM_VOICE_END, ProtobufLite.Writer().varint(1, sessionId.toLong())).toDelimitedByteArray()
 
         internal fun buildRemoteImeBatchEdit(
             imeCounter: Long,

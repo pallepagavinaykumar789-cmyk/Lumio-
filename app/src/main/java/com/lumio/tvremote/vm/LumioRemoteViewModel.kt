@@ -22,6 +22,7 @@ import com.lumio.tvremote.ui.theme.ThemeMode
 import com.lumio.tvremote.util.AssistantAnswer
 import com.lumio.tvremote.util.HapticStrength
 import com.lumio.tvremote.util.LiveAssistantDataSource
+import com.lumio.tvremote.util.TvVoiceStreamer
 import com.lumio.tvremote.util.VoiceSearchHelper
 import com.lumio.tvremote.util.VoiceTtsHelper
 import com.lumio.tvremote.wifi.AndroidTvV2Client
@@ -114,20 +115,77 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     private var reconnectJob: Job? = null
     private var assistantJob: Job? = null
+    private var voiceSessionWaitJob: Job? = null
     private var isAppInForeground: Boolean = true
     private val autoPairAttemptedHosts = mutableSetOf<String>()
     private var lastAssistantQuery: String = ""
     private var lastAssistantQueryAtMs: Long = 0L
     private var pendingLocalWeatherQuery: VoiceAssistantRouter.AssistantIntent.WeatherQuery? = null
+    @Volatile private var activeTvVoiceSessionId: Int = -1
 
     private val ttsHelper = VoiceTtsHelper(context)
+
+    private val tvVoiceStreamer = TvVoiceStreamer(
+        scope = viewModelScope,
+        onAudioChunk = { sid, pcm ->
+            wifiController.sendVoicePayload(sid, pcm)
+        },
+        onRmsChanged = { rms ->
+            if (_assistantState.value.visible && activeTvVoiceSessionId >= 0) {
+                _assistantState.update { it.copy(audioLevel = rms) }
+            }
+        },
+        onCompleted = { sid, reason ->
+            if (activeTvVoiceSessionId == sid) {
+                activeTvVoiceSessionId = -1
+            }
+            viewModelScope.launch {
+                runCatching { wifiController.sendVoiceEnd(sid) }
+            }
+            _voiceListening.value = false
+            _assistantState.update {
+                it.copy(
+                    phase = VoiceAssistantPhase.RESULT,
+                    audioLevel = 0f,
+                    statusOverride = "Sent voice to TV",
+                    answer = AssistantAnswer(
+                        headline = "Voice sent to Lumio TV",
+                        body = "$reason. Look at your TV screen for Google Assistant's response.",
+                        spokenText = "",
+                        source = "Android TV Remote V2",
+                        dateLabel = "On TV",
+                    ),
+                )
+            }
+            healthMonitor.recordSuccessfulCommand("TV Voice Stream (#$sid)")
+        },
+        onError = { err ->
+            _voiceListening.value = false
+            _assistantState.update {
+                it.copy(
+                    phase = VoiceAssistantPhase.ERROR,
+                    audioLevel = 0f,
+                    errorText = err,
+                    showPhoneMicFallback = true,
+                )
+            }
+            healthMonitor.addLog(DiagnosticSeverity.WARN, "TvVoiceStream", err, "Offered phone mic fallback")
+        },
+    )
 
     private val voiceHelper = VoiceSearchHelper(
         context = context,
         onListeningChanged = { listening ->
             _voiceListening.value = listening
             if (listening && _assistantState.value.visible) {
-                _assistantState.update { it.copy(phase = VoiceAssistantPhase.LISTENING, errorText = null) }
+                _assistantState.update {
+                    it.copy(
+                        phase = VoiceAssistantPhase.LISTENING,
+                        statusOverride = "Listening (Phone Mic → TV)…",
+                        errorText = null,
+                        showPhoneMicFallback = false,
+                    )
+                }
             }
         },
         onPartialText = { partial ->
@@ -154,6 +212,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     init {
         wifiController.setDisconnectListener { reason ->
+            tvVoiceStreamer.stop(notifyEnd = false)
+            voiceSessionWaitJob?.cancel()
+            activeTvVoiceSessionId = -1
             healthMonitor.addLog(
                 DiagnosticSeverity.WARN,
                 "Wi-Fi Control",
@@ -175,6 +236,29 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             _remoteFeedback.value = detail
             healthMonitor.recordCommandFailure("Wi-Fi V2", detail)
         }
+        wifiController.setVoiceSessionListeners(
+            onBegin = { sessionId ->
+                voiceSessionWaitJob?.cancel()
+                voiceSessionWaitJob = null
+                activeTvVoiceSessionId = sessionId
+                _voiceListening.value = true
+                _assistantState.value = VoiceAssistantUiState(
+                    visible = true,
+                    phase = VoiceAssistantPhase.LISTENING,
+                    statusOverride = "Speaking directly to Lumio TV…",
+                    transcript = "",
+                    showPhoneMicFallback = false,
+                )
+                tvVoiceStreamer.startStreaming(sessionId)
+            },
+            onEnd = { sessionId ->
+                if (activeTvVoiceSessionId == sessionId) {
+                    tvVoiceStreamer.stop(notifyEnd = false)
+                    activeTvVoiceSessionId = -1
+                    _voiceListening.value = false
+                }
+            },
+        )
 
         // Keep TvConnectionStatus strictly honest based on controlReady (authenticated V2 session).
         viewModelScope.launch {
@@ -605,7 +689,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     fun onVoicePermissionResult(granted: Boolean) {
         if (!granted) {
             _voiceListening.value = false
-            val msg = "Microphone permission denied. Allow RECORD_AUDIO to use the voice assistant."
+            val msg = "Microphone permission denied. Allow RECORD_AUDIO to use TV voice control."
             _remoteFeedback.value = msg
             _assistantState.value = VoiceAssistantUiState(
                 visible = true,
@@ -615,16 +699,89 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
         ttsHelper.stop()
+        voiceHelper.stop()
+        tvVoiceStreamer.stop(notifyEnd = false)
+        voiceSessionWaitJob?.cancel()
+        _voicePartialText.value = ""
+
+        if (!controlConnected.value) {
+            _assistantState.value = VoiceAssistantUiState(
+                visible = true,
+                phase = VoiceAssistantPhase.ERROR,
+                statusOverride = "TV Offline",
+                errorText = "Your Lumio TV is offline. Turn it on to use TV Google Assistant, or tap 'Use Phone Mic → TV' below for weather/news/info.",
+                showPhoneMicFallback = true,
+            )
+            if (wifiController.hasSavedPairing()) ensureAutoConnect()
+            return
+        }
+
+        // Genuine Android TV Remote Protocol V2 voice flow:
+        // Send KEYCODE_ASSIST (219) to wake the TV's built-in Google Assistant.
+        // If the TV sends RemoteVoiceBegin(sessionId), we immediately stream live PCM audio to it!
+        _assistantState.value = VoiceAssistantUiState(
+            visible = true,
+            phase = VoiceAssistantPhase.PROCESSING,
+            statusOverride = "Activating TV Google Assistant…",
+            transcript = "",
+            showPhoneMicFallback = false,
+        )
+        viewModelScope.launch {
+            val res = runCatching { wifiController.sendKey(TvKeyCode.ASSIST) }.getOrElse { Result.failure(it) }
+            if (res.isFailure) {
+                val err = res.exceptionOrNull()?.message ?: "Failed to activate TV Assistant."
+                _assistantState.value = VoiceAssistantUiState(
+                    visible = true,
+                    phase = VoiceAssistantPhase.ERROR,
+                    errorText = err,
+                    showPhoneMicFallback = true,
+                )
+                return@launch
+            }
+            _remoteFeedback.value = "Sent Google Assistant command to TV"
+            healthMonitor.recordSuccessfulCommand("TV Google Assistant (KEYCODE_ASSIST)")
+
+            voiceSessionWaitJob = viewModelScope.launch {
+                delay(2_600L)
+                // If TV did not open a RemoteVoiceBegin audio stream, report honestly!
+                if (activeTvVoiceSessionId < 0 && _assistantState.value.visible) {
+                    _assistantState.value = VoiceAssistantUiState(
+                        visible = true,
+                        phase = VoiceAssistantPhase.RESULT,
+                        statusOverride = "TV Assistant opened",
+                        answer = AssistantAnswer(
+                            headline = "Google Assistant activated on TV",
+                            body = "Your TV didn't open a remote phone-mic audio stream (${if (wifiController.tvVoiceSupported.value) "firmware waited on TV mic" else "voice bit not advertised"}). You can speak toward your TV/physical remote — or tap 'Use Phone Mic → TV' below.",
+                            spokenText = "",
+                            source = "Android TV Remote V2",
+                            dateLabel = "On TV",
+                        ),
+                        showPhoneMicFallback = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun startPhoneSpeechFallback() {
+        voiceSessionWaitJob?.cancel()
+        tvVoiceStreamer.stop(notifyEnd = false)
+        ttsHelper.stop()
         _voicePartialText.value = ""
         _assistantState.value = VoiceAssistantUiState(
             visible = true,
             phase = VoiceAssistantPhase.LISTENING,
+            statusOverride = "Listening (Phone Mic → TV)…",
             transcript = "",
+            showPhoneMicFallback = false,
         )
         voiceHelper.start()
     }
 
     fun cancelVoiceSearch() {
+        voiceSessionWaitJob?.cancel()
+        voiceSessionWaitJob = null
+        tvVoiceStreamer.stop(notifyEnd = true)
         voiceHelper.stop()
         ttsHelper.stop()
         assistantJob?.cancel()
@@ -1149,6 +1306,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         super.onCleared()
+        voiceSessionWaitJob?.cancel()
+        tvVoiceStreamer.stop(notifyEnd = false)
         voiceHelper.stop()
         ttsHelper.shutdown()
         assistantJob?.cancel()

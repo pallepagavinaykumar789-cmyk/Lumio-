@@ -76,6 +76,9 @@ data class VoiceAssistantUiState(
     val transcript: String = "",
     val answer: AssistantAnswer? = null,
     val errorText: String? = null,
+    val statusOverride: String? = null,
+    val audioLevel: Float = 0f,
+    val showPhoneMicFallback: Boolean = false,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -85,6 +88,7 @@ fun VoiceAssistantDialog(
     spokenRepliesEnabled: Boolean,
     onToggleSpokenReplies: () -> Unit,
     onRetryListen: () -> Unit,
+    onUsePhoneMic: () -> Unit = onRetryListen,
     onRunExampleQuery: (String) -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -157,17 +161,22 @@ fun VoiceAssistantDialog(
                     }
                 }
 
-                // Animated microphone orb
+                // Animated microphone orb (reacts to live TV mic RMS level when streaming)
                 Box(
                     modifier = Modifier.size(98.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (state.phase == VoiceAssistantPhase.LISTENING) {
+                        val effectiveScale = if (state.audioLevel > 0.02f) {
+                            1f + (state.audioLevel * 0.45f)
+                        } else {
+                            pulseScale
+                        }
                         Box(
                             modifier = Modifier
                                 .size(78.dp)
-                                .scale(pulseScale)
-                                .background(AssistantBlue.copy(alpha = 0.22f), CircleShape),
+                                .scale(effectiveScale)
+                                .background(AssistantBlue.copy(alpha = 0.25f), CircleShape),
                         )
                     }
                     Surface(
@@ -201,7 +210,7 @@ fun VoiceAssistantDialog(
                 }
 
                 // Phase status label
-                val statusLabel = when (state.phase) {
+                val statusLabel = state.statusOverride ?: when (state.phase) {
                     VoiceAssistantPhase.LISTENING -> "Listening…"
                     VoiceAssistantPhase.PROCESSING -> "Thinking…"
                     VoiceAssistantPhase.RESULT -> "Done"
@@ -219,6 +228,18 @@ fun VoiceAssistantDialog(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
+
+                if (state.showPhoneMicFallback) {
+                    Button(
+                        onClick = onUsePhoneMic,
+                        colors = ButtonDefaults.buttonColors(containerColor = AssistantOrange),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Use Phone Mic → TV", color = Color.White)
+                    }
+                }
 
                 // Recognized speech transcript
                 if (state.transcript.isNotBlank()) {

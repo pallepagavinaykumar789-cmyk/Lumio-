@@ -146,6 +146,17 @@ class MainActivity : ComponentActivity() {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
+                    onUsePhoneMic = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            vm.startPhoneSpeechFallback()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
                     onRunExampleQuery = { query -> vm.runAssistantTextQuery(query) },
                     onRequestLocationPermission = {
                         val hasLoc = ContextCompat.checkSelfPermission(
