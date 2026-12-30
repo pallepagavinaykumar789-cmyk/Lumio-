@@ -46,23 +46,21 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
-      - name: Assemble phone & TV companion debug APKs
-        run: gradle :app:assembleDebug :tv-companion:assembleDebug --stacktrace
+      - name: Assemble single standalone APK
+        run: |
+          gradle :app:assembleDebug --stacktrace
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Lumio-TV-Remote.apk
 
       - name: Verify APK signature, package, version, SDK and ABIs
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK="dist/Lumio-TV-Remote.apk"
           test -f "$APK" || { echo "ERROR: APK not found at $APK"; exit 1; }
-          TV_APK="tv-companion/build/outputs/apk/debug/tv-companion-debug.apk"
-          test -f "$TV_APK" || { echo "ERROR: TV Companion APK not found at $TV_APK"; exit 1; }
           BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           echo "Using build-tools: $BUILD_TOOLS"
-          echo "=== PHONE APK SIZE & SHA-256 ==="
+          echo "=== FINAL APK FILE SIZE & SHA-256 ==="
           ls -lh "$APK"
           sha256sum "$APK"
-          echo "=== TV COMPANION APK SIZE & SHA-256 ==="
-          ls -lh "$TV_APK"
-          sha256sum "$TV_APK"
           echo "=== PACKAGE / VERSION / SDK ==="
           BADGING=$("$BUILD_TOOLS/aapt" dump badging "$APK")
           echo "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application-label:|native-code:)"
@@ -72,18 +70,11 @@ jobs:
           echo "=== PACKAGED ABIs ==="
           unzip -l "$APK" | grep "lib/" || echo "No native libraries (universal APK)"
 
-      - name: Upload debug APK artifact
+      - name: Upload Lumio-TV-Remote.apk
         uses: actions/upload-artifact@v4
         with:
-          name: lumio-tv-remote-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 30
-
-      - name: Upload TV companion APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: lumio-tv-companion-debug-apk
-          path: tv-companion/build/outputs/apk/debug/*.apk
+          name: Lumio-TV-Remote.apk
+          path: dist/Lumio-TV-Remote.apk
           retention-days: 30
 
       - name: Clean up temporary keystore

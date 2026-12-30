@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.10.0-permanent-pair-tv-display"
+        versionCode = 14
+        versionName = "0.10.1-single-apk"
 
         vectorDrawables {
             useSupportLibrary = true

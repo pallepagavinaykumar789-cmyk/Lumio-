@@ -794,8 +794,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         )
 
         if (companionRes.isSuccess) {
-            // Bring Lumio TV Display companion app to foreground if needed
-            runCatching { wifiController.launchAppLink("market://launch?id=com.lumio.tvcompanion.debug") }
+            // Bring integrated Lumio TV Display activity to foreground if needed
+            runCatching { wifiController.launchAppLink("market://launch?id=com.lumio.tvremote.debug") }
             _remoteFeedback.value = "Sent to TV"
             healthMonitor.recordSuccessfulCommand("TV Display: $category")
             showAssistantAnswer(

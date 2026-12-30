@@ -29,4 +29,3 @@ rootProject.name = "LumioTvRemote"
 include(":app")
 include(":core-recovery")
 include(":wifi-remote")
-include(":tv-companion")

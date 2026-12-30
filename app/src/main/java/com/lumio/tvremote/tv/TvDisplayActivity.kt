@@ -1,4 +1,4 @@
-package com.lumio.tvcompanion
+package com.lumio.tvremote.tv
 
 import android.app.Activity
 import android.graphics.Color
@@ -21,12 +21,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lightweight Android TV Companion Display for Lumio Vision 9.
- * Listens on local Wi-Fi port 8787 for JSON payloads sent from the phone's
- * Lumio TV Remote Voice Assistant:
- * - GET /ping    -> 200 OK ("lumio-tv-companion")
- * - POST /display -> Displays large, 10-foot readable cards for Weather, News,
- *                    Telugu Movies, Cricket updates, and Web/Info summaries.
+ * Integrated Android TV Display receiver inside the single Lumio TV Remote APK.
+ * Only exposed via LEANBACK_LAUNCHER so Android phones still see a single app icon,
+ * while sideloading the same APK onto Lumio Vision 9 lets it display large 10-foot
+ * cards for Weather, News, Telugu Movies, Cricket updates, and Web/Info summaries
+ * received over local Wi-Fi port 8787.
  */
 class TvDisplayActivity : Activity() {
 
@@ -184,7 +183,7 @@ class TvDisplayActivity : Activity() {
             }
 
             if (method == "GET" && path == "/ping") {
-                sendResponse(s, 200, "lumio-tv-companion")
+                sendResponse(s, 200, "lumio-tv-display")
                 return
             }
 
@@ -201,7 +200,7 @@ class TvDisplayActivity : Activity() {
                     val json = JSONObject(rawBody)
                     runOnUiThread { renderPayload(json) }
                     sendResponse(s, 200, """{"ok":true}""")
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     sendResponse(s, 400, """{"ok":false,"error":"invalid json"}""")
                 }
                 return
@@ -278,7 +277,7 @@ class TvDisplayActivity : Activity() {
             source.takeIf { it.isNotBlank() }?.let { "Source: $it" },
             dateLabel.takeIf { it.isNotBlank() },
         )
-        footerView.text = footerParts.joinToString("  •  ").ifBlank { "Lumio TV Companion" }
+        footerView.text = footerParts.joinToString("  •  ").ifBlank { "Lumio TV Display" }
     }
 
     private fun sendResponse(socket: Socket, code: Int, body: String) {
