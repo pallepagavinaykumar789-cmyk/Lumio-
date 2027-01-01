@@ -98,6 +98,7 @@ class AndroidTvV2Client(
         val rawSocket = Socket()
         try {
             rawSocket.tcpNoDelay = true
+            rawSocket.keepAlive = true
             rawSocket.soTimeout = readTimeout
             wifiNetwork?.bindSocket(rawSocket)
             rawSocket.connect(InetSocketAddress(targetAddr, port), connectTimeoutMs)
@@ -258,7 +259,7 @@ class AndroidTvV2Client(
                 sslCtx = sslCtx,
                 host = cleanHost,
                 port = AndroidTvProtocolV2.REMOTE_CONTROL_PORT,
-                readTimeout = 0,
+                readTimeout = CONTROL_READ_TIMEOUT_MS,
                 wifiNetwork = wifiNetwork,
             )
 
@@ -294,7 +295,7 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.11.0",
+                                        appVersion = "0.13.0",
                                     ),
                                 )
                                 configureSent = true
@@ -607,6 +608,7 @@ class AndroidTvV2Client(
         const val DIRECTION_START_LONG = 1
         const val DIRECTION_END_LONG = 2
         const val DIRECTION_SHORT = 3
+        private const val CONTROL_READ_TIMEOUT_MS = 30_000
 
         private const val PM_PROTOCOL_VERSION = 1
         private const val PM_STATUS = 2

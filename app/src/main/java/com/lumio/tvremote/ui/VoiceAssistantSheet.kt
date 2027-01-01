@@ -58,9 +58,9 @@ import com.lumio.tvremote.ui.theme.LumioRed
 import com.lumio.tvremote.ui.theme.LumioYellow
 import com.lumio.tvremote.util.AssistantAnswer
 
-private val AssistantBg = Color(0xFF111419)
-private val AssistantCard = Color(0xFF1C2027)
-private val AssistantBlue = Color(0xFF3B82F6)
+private val AssistantBg = Color(0xFF0E1013)
+private val AssistantCard = Color(0xFF171A1F)
+private val AssistantBlue = Color(0xFF3898FF)
 private val AssistantOrange = Color(0xFFFF7A18)
 
 enum class VoiceAssistantPhase {

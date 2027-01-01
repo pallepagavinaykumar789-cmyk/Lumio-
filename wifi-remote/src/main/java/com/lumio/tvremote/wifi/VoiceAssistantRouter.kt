@@ -37,6 +37,7 @@ object VoiceAssistantRouter {
         data class NewsQuery(val topic: String?) : AssistantIntent()
         data class MovieInfoQuery(val query: String) : AssistantIntent()
         data class GeneralKnowledge(val query: String) : AssistantIntent()
+        data class Unsupported(val query: String, val reason: String) : AssistantIntent()
     }
 
     fun route(rawSpeech: String): AssistantIntent {
@@ -89,7 +90,15 @@ object VoiceAssistantRouter {
         // 5. Explicit single TV control commands
         matchTvControl(lower)?.let { return AssistantIntent.TvControl(it) }
 
-        // 6. YouTube & natural video playback/search requests
+        // 6. Clearly unsupported device/TV commands (report honestly instead of Wikipedia lookup)
+        matchUnsupportedCommand(lower)?.let { reason ->
+            return AssistantIntent.Unsupported(
+                query = original.replace(Regex("[,.;!?]+$"), "").trim(),
+                reason = reason,
+            )
+        }
+
+        // 7. YouTube & natural video playback/search requests
         if (isYouTubeOrVideoQuery(lower)) {
             val query = cleanVideoQuery(original)
             if (query.isNotEmpty()) {
@@ -101,7 +110,7 @@ object VoiceAssistantRouter {
             return AssistantIntent.TvControl(TvAssistantAction.OPEN_YOUTUBE)
         }
 
-        // 7. Everything else → General knowledge / Google-style lookup
+        // 8. Everything else → General knowledge / Google-style lookup
         return AssistantIntent.GeneralKnowledge(original.replace(Regex("[,.;!?]+$"), "").trim())
     }
 
@@ -188,6 +197,29 @@ object VoiceAssistantRouter {
                 TvAssistantAction.PAUSE
             normalized == "resume" || normalized == "resume playing" || normalized == "resume the video" || normalized == "resume video" || normalized == "continue playing" || normalized == "unpause" ->
                 TvAssistantAction.RESUME
+            else -> null
+        }
+    }
+
+    private fun matchUnsupportedCommand(lower: String): String? {
+        val normalized = lower
+            .replace(Regex("^(please|can you|could you|hey lumio|lumio)\\s+"), "")
+            .trim()
+        return when {
+            Regex("\\bset\\s+(?:an\\s+|a\\s+)?(?:alarm|timer|reminder)\\b").containsMatchIn(normalized) ->
+                "Setting alarms, timers, or reminders is not supported by the Lumio TV Remote protocol."
+            Regex("\\b(?:turn|switch)\\s+(?:on|off)\\s+(?:the\\s+)?(?:lights?|ac|air conditioner|fan|heater|plug|tv lights?)\\b").containsMatchIn(normalized) ->
+                "Smart-home controls (lights, AC, fan) are not supported over Android TV Remote V2."
+            Regex("\\b(?:call|dial|text|send\\s+(?:a\\s+)?(?:message|sms|whatsapp|email))\\b").containsMatchIn(normalized) ->
+                "Phone calls and messaging are not supported by this TV remote assistant."
+            Regex("\\b(?:set|change)\\s+(?:the\\s+)?volume\\s+(?:to|at)\\s+\\d+").containsMatchIn(normalized) ->
+                "Exact volume numbers aren't supported over Remote V2. Say \"Increase volume\" or \"Decrease volume\", or use the volume rocker."
+            Regex("\\b(?:switch|change)\\s+(?:input\\s+)?to\\s+hdmi\\s*\\d+").containsMatchIn(normalized) ->
+                "Direct HDMI port switching isn't supported over Remote V2. Press the Input button to pick a source on the TV."
+            Regex("\\b(?:set|change|increase|decrease)\\s+(?:the\\s+)?(?:tv\\s+)?brightness\\b").containsMatchIn(normalized) ->
+                "TV picture brightness cannot be changed directly over Android TV Remote V2. Open Settings on the remote instead."
+            Regex("^(?:open|launch|start)\\s+(?:spotify|disney\\+?|disney plus|hotstar|jiocinema|hbo\\s?max|apple tv|sonyliv|zee5|whatsapp|chrome|instagram|facebook)$").containsMatchIn(normalized) ->
+                "That app shortcut isn't configured in this remote yet. Supported voice app launches: YouTube, Netflix, Prime Video, TLDR, and Live TV."
             else -> null
         }
     }

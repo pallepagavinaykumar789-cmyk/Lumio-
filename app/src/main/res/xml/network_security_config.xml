@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        External APIs (Open-Meteo, Google News RSS, Wikipedia, DuckDuckGo) all use HTTPS.
+        Cleartext HTTP is permitted only so TvCompanionClient can reach the local LAN
+        Lumio TV Display companion receiver (dynamic DHCP TV IP on port 8787).
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

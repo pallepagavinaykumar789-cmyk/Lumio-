@@ -67,6 +67,9 @@ class WifiRemoteController(context: Context) {
     private val _tvVoiceSupported = MutableStateFlow(false)
     val tvVoiceSupported: StateFlow<Boolean> = _tvVoiceSupported.asStateFlow()
 
+    private val _credentialRejected = MutableStateFlow(false)
+    val credentialRejected: StateFlow<Boolean> = _credentialRejected.asStateFlow()
+
     private var onUnexpectedDisconnect: ((reason: String) -> Unit)? = null
     private var onRemoteError: ((detail: String) -> Unit)? = null
     private var onVoiceSessionBegin: ((sessionId: Int) -> Unit)? = null
@@ -199,6 +202,7 @@ class WifiRemoteController(context: Context) {
             prefs.edit().putString(KEY_PAIRED_HOST, host).apply()
             saveServerCertSha256(serverSha256)
             _pairedHost.value = host
+            _credentialRejected.value = false
             _pairingState.value = PairingState.Paired(host)
             connectControl(host)
         }.onFailure { err ->
@@ -259,7 +263,7 @@ class WifiRemoteController(context: Context) {
             return Result.failure(IllegalStateException("No paired TV host saved yet."))
         }
         val pinned = getSavedServerCertSha256().takeIf { it.isNotBlank() }
-        return v2Client.connectControl(
+        val result = v2Client.connectControl(
             host = clean,
             pinnedServerSha256Hex = pinned,
             wifiNetwork = getActiveWifiNetwork(),
@@ -271,10 +275,11 @@ class WifiRemoteController(context: Context) {
                     _lastProtocolEvent.value = "Authenticating with TV…"
                 },
                 onReady = {
+                    _credentialRejected.value = false
                     _controlConnected.value = true
                     _controlReady.value = true
                     _pairingState.value = PairingState.Paired(it)
-                    _lastProtocolEvent.value = "Online"
+                    _lastProtocolEvent.value = "ONLINE"
                 },
                 onDisconnected = { reason ->
                     _controlConnected.value = false
@@ -312,6 +317,16 @@ class WifiRemoteController(context: Context) {
                 },
             ),
         )
+        result.onFailure { err ->
+            if (isCredentialRejection(err)) {
+                _credentialRejected.value = true
+                _pairingState.value = PairingState.Error(
+                    host = clean,
+                    reason = "TV certificate changed or rejected saved pairing. Please re-pair once.",
+                )
+            }
+        }
+        return result
     }
 
     suspend fun sendKey(keyCode: TvKeyCode): Result<Unit> = v2Client.sendKey(keyCode.keyCode)
@@ -355,6 +370,7 @@ class WifiRemoteController(context: Context) {
         _imeState.value = AndroidTvV2Client.ImeState(focused = false)
         _controlConnected.value = false
         _controlReady.value = false
+        _credentialRejected.value = false
         _pairingState.value = PairingState.Idle
     }
 

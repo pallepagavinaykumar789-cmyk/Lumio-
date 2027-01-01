@@ -92,4 +92,34 @@ class VoiceAssistantRouterTest {
             assertEquals(expectedAction, (res as VoiceAssistantRouter.AssistantIntent.TvControl).action)
         }
     }
+
+    @Test
+    fun unsupportedCommands_reportUnsupportedInsteadOfWikipediaLookup() {
+        val unsupported = listOf(
+            "Set an alarm for 7 am.",
+            "Turn off the lights.",
+            "Set volume to 40.",
+            "Switch to HDMI 2.",
+            "Open Spotify.",
+            "Call Mom.",
+        )
+        unsupported.forEach { q ->
+            val res = VoiceAssistantRouter.route(q)
+            assertTrue("Expected Unsupported for '$q' but got $res", res is VoiceAssistantRouter.AssistantIntent.Unsupported)
+        }
+    }
+
+    @Test
+    fun requestedExamplePhrases_routeCorrectly() {
+        assertTrue(
+            VoiceAssistantRouter.route("Find the latest Telugu movies in theatres.")
+                is VoiceAssistantRouter.AssistantIntent.MovieInfoQuery,
+        )
+        val kite = VoiceAssistantRouter.route("Play kite videos.")
+        assertTrue(kite is VoiceAssistantRouter.AssistantIntent.YouTubeSearch)
+        assertEquals("kite videos", (kite as VoiceAssistantRouter.AssistantIntent.YouTubeSearch).query)
+        val weather = VoiceAssistantRouter.route("What's the weather in Hyderabad?")
+        assertTrue(weather is VoiceAssistantRouter.AssistantIntent.WeatherQuery)
+        assertEquals("Hyderabad", (weather as VoiceAssistantRouter.AssistantIntent.WeatherQuery).city)
+    }
 }

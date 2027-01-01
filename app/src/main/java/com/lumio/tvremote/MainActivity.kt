@@ -9,12 +9,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Keyboard
@@ -24,10 +30,9 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -40,10 +45,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -109,7 +117,6 @@ class MainActivity : ComponentActivity() {
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
-                val voicePartialText by vm.voicePartialText.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
                 val assistantState by vm.assistantState.collectAsState()
                 val spokenRepliesEnabled by vm.spokenRepliesEnabled.collectAsState()
@@ -119,7 +126,8 @@ class MainActivity : ComponentActivity() {
                 val discoveryError by vm.discoveryError.collectAsState()
                 val pairingState by vm.pairingState.collectAsState()
                 val lastProbe by vm.lastProbe.collectAsState()
-                val controlConnected by vm.controlConnected.collectAsState()
+                val controlReady by vm.controlReady.collectAsState()
+                val credentialRejected by vm.credentialRejected.collectAsState()
                 val pairedHost by vm.pairedHost.collectAsState()
                 val pairedName by vm.pairedName.collectAsState()
                 val lastProtocolEvent by vm.lastProtocolEvent.collectAsState()
@@ -255,14 +263,46 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            AppTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = currentTab == tab,
-                                    onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF0C0E12))
+                                .navigationBarsPadding(),
+                        ) {
+                            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF1F232B))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    val tint = if (selected) Color(0xFF3898FF) else Color(0xFF7B8391)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(54.dp)
+                                            .clickable { currentTab = tab },
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = tint,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(
+                                            text = tab.label,
+                                            color = tint,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -277,14 +317,12 @@ class MainActivity : ComponentActivity() {
                                 connectionStatus = connectionStatus,
                                 pairedName = pairedName,
                                 hasSavedPairing = vm.hasSavedPairing(),
+                                credentialRejected = credentialRejected,
                                 volumeState = volumeState,
                                 feedback = remoteFeedback,
                                 isVoiceListening = isVoiceListening,
-                                voicePartialText = voicePartialText,
                                 hapticStrength = hapticStrength,
                                 onRetryConnect = { vm.reconnectControl() },
-                                onOpenSettings = { currentTab = AppTab.SETTINGS },
-                                onOpenKeyboard = { currentTab = AppTab.KEYBOARD },
                                 onOpenWifi = { currentTab = AppTab.WIFI },
                                 onAction = { vm.handleRemoteAction(it) },
                                 onRequestVoiceSearch = {
@@ -298,10 +336,9 @@ class MainActivity : ComponentActivity() {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
-                                onCancelVoiceSearch = { vm.cancelVoiceSearch() },
                             )
                             AppTab.APPS -> AppsScreen(
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 currentAppPackage = currentAppPackage,
                                 tldrPackageName = tldrPackageName,
                                 hapticStrength = hapticStrength,
@@ -312,7 +349,7 @@ class MainActivity : ComponentActivity() {
                                 },
                             )
                             AppTab.KEYBOARD -> KeyboardScreen(
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 imeState = imeState,
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,
@@ -337,7 +374,7 @@ class MainActivity : ComponentActivity() {
                                 discoveryError = discoveryError,
                                 pairingState = pairingState,
                                 lastProbe = lastProbe,
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 pairedHost = pairedHost,
                                 lastProtocolEvent = lastProtocolEvent,
                                 wifiFeedback = wifiFeedback,
@@ -369,7 +406,7 @@ class MainActivity : ComponentActivity() {
                                 discoveryError = discoveryError,
                                 pairingState = pairingState,
                                 lastProbe = lastProbe,
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 pairedHost = pairedHost,
                                 lastProtocolEvent = lastProtocolEvent,
                                 feedback = wifiFeedback,
