@@ -39,4 +39,16 @@ class WifiModelsTest {
         assertEquals(89, TvKeyCode.MEDIA_REWIND.keyCode)
         assertEquals(90, TvKeyCode.MEDIA_FAST_FORWARD.keyCode)
     }
+
+    @Test
+    fun companionPackageValidator_acceptsOfficialTldrAndRejectsInvalid() {
+        assertTrue(TvCompanionClient.isValidPackageName("ai.lumiolabs.tldr"))
+        assertTrue(TvCompanionClient.isValidPackageName("com.netflix.ninja"))
+        assertTrue(TvCompanionClient.isValidPackageName("com.google.android.youtube.tv"))
+        assertFalse(TvCompanionClient.isValidPackageName(""))
+        assertFalse(TvCompanionClient.isValidPackageName("ai"))
+        assertFalse(TvCompanionClient.isValidPackageName("bad pkg"))
+        assertFalse(TvCompanionClient.isValidPackageName("../etc/passwd"))
+        assertFalse(TvCompanionClient.isValidPackageName("market://launch?id=ai.lumiolabs.tldr"))
+    }
 }

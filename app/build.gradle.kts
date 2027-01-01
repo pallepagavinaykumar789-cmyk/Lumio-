@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.13.2-real-hw-fixes"
+        versionCode = 20
+        versionName = "0.13.3-tldr-shortcut-fix"
 
         vectorDrawables {
             useSupportLibrary = true

@@ -46,6 +46,15 @@ enum class TvConnectionStatus(val label: String) {
     OFFLINE("OFFLINE"),
 }
 
+enum class TldrInstallStatus {
+    UNKNOWN,
+    INSTALLED_COMPANION,
+    DISABLED_OR_NOT_LAUNCHABLE,
+    DETECTED_BY_TV,
+    NOT_INSTALLED,
+    COMPANION_UNREACHABLE,
+}
+
 class LumioRemoteViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application.applicationContext
@@ -62,6 +71,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _hapticStrength = MutableStateFlow(loadHapticStrength())
     val hapticStrength: StateFlow<HapticStrength> = _hapticStrength.asStateFlow()
 
+    private var seenTvPackages: Set<String> =
+        prefs.getStringSet("seen_tv_packages", emptySet())?.toSet() ?: emptySet()
+
     private val _tldrPackageName = MutableStateFlow(
         prefs.getString("tldr_package_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_TLDR_PACKAGE,
     )
@@ -71,6 +83,21 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         prefs.getBoolean("tldr_package_verified", false),
     )
     val tldrPackageVerified: StateFlow<Boolean> = _tldrPackageVerified.asStateFlow()
+
+    private val _tldrInstallStatus = MutableStateFlow(
+        if (seenTvPackages.any { it.equals(_tldrPackageName.value.trim(), ignoreCase = true) }) {
+            TldrInstallStatus.DETECTED_BY_TV
+        } else {
+            TldrInstallStatus.UNKNOWN
+        },
+    )
+    val tldrInstallStatus: StateFlow<TldrInstallStatus> = _tldrInstallStatus.asStateFlow()
+
+    private val _tldrChecking = MutableStateFlow(false)
+    val tldrChecking: StateFlow<Boolean> = _tldrChecking.asStateFlow()
+
+    private val _tldrStatusMessage = MutableStateFlow<String?>(null)
+    val tldrStatusMessage: StateFlow<String?> = _tldrStatusMessage.asStateFlow()
 
     private val _voiceListening = MutableStateFlow(false)
     val voiceListening: StateFlow<Boolean> = _voiceListening.asStateFlow()
@@ -259,7 +286,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             val friendly = if (lastShortcutAttemptLabel.startsWith("TLDR", ignoreCase = true) &&
                 (now - lastShortcutAttemptAtMs) <= 4_000L
             ) {
-                "TLDR could not launch with '${_tldrPackageName.value}'. Open TLDR on your TV with the physical remote while connected, then tap 'Save & Use as TLDR' in the Apps tab."
+                val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                val msg = "TLDR ($pkg) failed to launch via Remote V2. Open 'Lumio TV Display' on your TV to verify install status & launch directly, or confirm the package name in Apps."
+                _tldrStatusMessage.value = msg
+                msg
             } else {
                 detail
             }
@@ -289,6 +319,30 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 }
             },
         )
+
+        // Track packages genuinely reported by the TV over Remote V2 (field 20).
+        viewModelScope.launch {
+            wifiController.currentAppPackage.collect { pkg ->
+                val clean = pkg?.trim().orEmpty()
+                if (clean.isNotEmpty() && com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(clean)) {
+                    if (seenTvPackages.none { it.equals(clean, ignoreCase = true) }) {
+                        val updated = seenTvPackages + clean
+                        seenTvPackages = updated
+                        prefs.edit().putStringSet("seen_tv_packages", updated).apply()
+                    }
+                    val target = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                    if (clean.equals(target, ignoreCase = true) &&
+                        _tldrInstallStatus.value != TldrInstallStatus.INSTALLED_COMPANION
+                    ) {
+                        _tldrInstallStatus.value = TldrInstallStatus.DETECTED_BY_TV
+                        if (!_tldrPackageVerified.value) {
+                            _tldrPackageVerified.value = true
+                            prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                        }
+                    }
+                }
+            }
+        }
 
         // Keep TvConnectionStatus strictly honest based on controlReady (authenticated V2 session).
         viewModelScope.launch {
@@ -616,9 +670,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
             RemoteAction.SHORTCUT_PRIME -> launchWifiAppLink("https://www.primevideo.com", "Prime Video")
             RemoteAction.SHORTCUT_TLDR -> {
-                val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
-                val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
-                launchWifiAppLink(link, "TLDR ($pkg)")
+                viewModelScope.launch {
+                    performTldrLaunchOnTv()
+                }
             }
             RemoteAction.VOICE_SEARCH -> sendWifiKey(action, TvKeyCode.SEARCH)
             else -> {
@@ -626,6 +680,211 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 if (key != null) sendWifiKey(action, key)
             }
         }
+    }
+
+    /**
+     * Checks whether the configured TLDR package is genuinely installed, enabled, and launchable
+     * on the connected Lumio Vision 9 TV using the integrated Lumio TV Display companion.
+     * Never guesses installation status when the TV Display companion is offline.
+     */
+    fun checkTldrInstalledOnTv() {
+        val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+        val host = pairedHost.value.trim()
+        if (!controlReady.value || host.isBlank()) {
+            val msg = "Connect to your Lumio Vision 9 TV first to check whether TLDR ($pkg) is installed."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return
+        }
+        if (!com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(pkg)) {
+            val msg = "Custom URI '$pkg' cannot be queried via PackageManager. Use '$DEFAULT_TLDR_PACKAGE' for exact TV detection."
+            _tldrInstallStatus.value = TldrInstallStatus.UNKNOWN
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return
+        }
+        if (_tldrChecking.value) return
+        viewModelScope.launch {
+            _tldrChecking.value = true
+            _tldrStatusMessage.value = "Checking $pkg on your Lumio Vision 9 TV…"
+            val res = com.lumio.tvremote.wifi.TvCompanionClient.checkAppInstalled(
+                host = host,
+                packageName = pkg,
+                wifiNetwork = wifiController.getActiveWifiNetwork(),
+            )
+            _tldrChecking.value = false
+            res.onSuccess { info ->
+                when {
+                    info.installed && info.enabled && info.launchable -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.INSTALLED_COMPANION
+                        if (!_tldrPackageVerified.value) {
+                            _tldrPackageVerified.value = true
+                            prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                        }
+                        val msg = "Verified on TV: TLDR ($pkg) is installed and ready to launch."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                        healthMonitor.addLog(DiagnosticSeverity.INFO, "TLDR", msg, "Verified via Lumio TV Display")
+                    }
+                    info.installed && !info.enabled -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                        val msg = "TLDR ($pkg) is installed on your Lumio Vision 9 TV, but it is currently disabled."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                    }
+                    info.installed -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                        val msg = "TLDR ($pkg) is installed on your TV, but has no launchable TV activity."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                    }
+                    else -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.NOT_INSTALLED
+                        val msg = "TLDR ($pkg) is not installed on your Lumio Vision 9 TV."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                        healthMonitor.addLog(DiagnosticSeverity.WARN, "TLDR", msg, "Verified via Lumio TV Display")
+                    }
+                }
+            }.onFailure {
+                val seen = seenTvPackages.any { it.equals(pkg, ignoreCase = true) }
+                _tldrInstallStatus.value = if (seen) {
+                    TldrInstallStatus.DETECTED_BY_TV
+                } else {
+                    TldrInstallStatus.COMPANION_UNREACHABLE
+                }
+                val msg = if (seen) {
+                    "TLDR ($pkg) was previously reported by your TV. Open 'Lumio TV Display' on the TV for live PackageManager check."
+                } else {
+                    "Cannot verify install status via Remote V2 alone. Open 'Lumio TV Display' on your Lumio Vision 9 TV once, then tap Check on TV."
+                }
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = msg
+            }
+        }
+    }
+
+    /**
+     * Launches TLDR strictly on the connected Lumio Vision 9 TV (never on the phone).
+     * Prefers direct TV-side Android PackageManager launch (Leanback intent preferred)
+     * via Lumio TV Display; falls back to Remote V2 app-link only if port 8787 is unreachable.
+     */
+    private suspend fun performTldrLaunchOnTv(): Result<String> {
+        val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+        val host = pairedHost.value.trim()
+        if (!controlReady.value || host.isBlank()) {
+            val msg = "Your Lumio TV is offline — could not launch TLDR."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            if (wifiController.hasSavedPairing()) ensureAutoConnect()
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        lastShortcutAttemptLabel = "TLDR ($pkg)"
+        lastShortcutAttemptAtMs = System.currentTimeMillis()
+
+        // Custom URI override (e.g. scheme://...) goes directly via Remote V2 to the TV.
+        if (pkg.contains("://")) {
+            val res = try {
+                wifiController.launchAppLink(pkg)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            return res.fold(
+                onSuccess = {
+                    val msg = "Sent custom TLDR link ($pkg) to Lumio TV via Remote V2."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordSuccessfulCommand("App Link: TLDR ($pkg)")
+                    Result.success(msg)
+                },
+                onFailure = { err ->
+                    val msg = "Failed to launch TLDR ($pkg): ${err.message ?: "Socket error"}"
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+                    Result.failure(err)
+                },
+            )
+        }
+
+        if (!com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(pkg)) {
+            val msg = "Invalid TLDR package name: '$pkg'. Reset to '$DEFAULT_TLDR_PACKAGE' in Apps."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
+        // 1) Preferred: direct TV-side launch via official Leanback/standard launch intent on TV.
+        val companionRes = com.lumio.tvremote.wifi.TvCompanionClient.launchAppOnTv(
+            host = host,
+            packageName = pkg,
+            wifiNetwork = wifiController.getActiveWifiNetwork(),
+        )
+        if (companionRes.isSuccess) {
+            val launch = companionRes.getOrThrow()
+            return when {
+                launch.launched -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.INSTALLED_COMPANION
+                    if (!_tldrPackageVerified.value) {
+                        _tldrPackageVerified.value = true
+                        prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                    }
+                    val msg = "Launched TLDR ($pkg) directly on Lumio Vision 9."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordSuccessfulCommand("TV Launch: TLDR ($pkg)")
+                    Result.success(msg)
+                }
+                !launch.installed -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.NOT_INSTALLED
+                    val msg = "TLDR ($pkg) is not installed on your Lumio Vision 9 TV."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("TLDR Launch", msg)
+                    Result.failure(IllegalStateException(msg))
+                }
+                else -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                    val msg = launch.message.ifBlank {
+                        "TLDR ($pkg) is installed on your TV but disabled or has no TV launch intent."
+                    }
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("TLDR Launch", msg)
+                    Result.failure(IllegalStateException(msg))
+                }
+            }
+        }
+
+        // 2) Fallback when Lumio TV Display companion on port 8787 is not running:
+        //    send market://launch?id=<pkg> strictly to the TV over Remote V2 (never opens on phone).
+        val seen = seenTvPackages.any { it.equals(pkg, ignoreCase = true) }
+        if (!seen) {
+            _tldrInstallStatus.value = TldrInstallStatus.COMPANION_UNREACHABLE
+        }
+        val link = "market://launch?id=$pkg"
+        val v2Res = try {
+            wifiController.launchAppLink(link)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        return v2Res.fold(
+            onSuccess = {
+                val msg = "Sent TLDR ($pkg) launch request to TV via Remote V2. (Open 'Lumio TV Display' on your TV for direct launch & exact install check.)"
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = "Sent TLDR ($pkg) to TV"
+                healthMonitor.recordSuccessfulCommand("App Link: TLDR ($pkg)")
+                Result.success(msg)
+            },
+            onFailure = { err ->
+                val msg = "Failed to launch TLDR ($pkg): ${err.message ?: "Socket error"}"
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = msg
+                healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+                Result.failure(err)
+            },
+        )
     }
 
     private fun sendWifiKey(action: RemoteAction, keyCode: TvKeyCode) {
@@ -805,6 +1064,12 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         val cleaned = packageName.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
         _tldrPackageName.value = cleaned
         _tldrPackageVerified.value = verifiedFromTv
+        _tldrInstallStatus.value = when {
+            verifiedFromTv -> TldrInstallStatus.DETECTED_BY_TV
+            seenTvPackages.any { it.equals(cleaned, ignoreCase = true) } -> TldrInstallStatus.DETECTED_BY_TV
+            else -> TldrInstallStatus.UNKNOWN
+        }
+        _tldrStatusMessage.value = null
         prefs.edit()
             .putString("tldr_package_name", cleaned)
             .putBoolean("tldr_package_verified", verifiedFromTv)
@@ -1232,6 +1497,34 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        if (action == VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR) {
+            val tldrRes = performTldrLaunchOnTv()
+            tldrRes.onSuccess { msg ->
+                showAssistantAnswer(
+                    AssistantAnswer(
+                        headline = "TLDR on Lumio TV",
+                        body = msg,
+                        spokenText = "Sent TLDR launch command to your TV.",
+                        source = "Lumio TV Display / V2",
+                        dateLabel = "On TV",
+                    ),
+                )
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not launch TLDR on your TV."
+                showAssistantAnswer(
+                    AssistantAnswer(
+                        headline = "TLDR could not launch",
+                        body = msg,
+                        spokenText = msg,
+                        source = "Lumio TV Display / V2",
+                        dateLabel = "Error",
+                        isError = true,
+                    ),
+                )
+            }
+            return
+        }
+
         val sendResult: Result<Unit> = try {
             when (action) {
                 VoiceAssistantRouter.TvAssistantAction.OPEN_NETFLIX ->
@@ -1240,11 +1533,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     wifiController.launchAppLink("https://www.youtube.com")
                 VoiceAssistantRouter.TvAssistantAction.OPEN_PRIME ->
                     wifiController.launchAppLink("https://www.primevideo.com")
-                VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR -> {
-                    val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
-                    val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
-                    wifiController.launchAppLink(link)
-                }
+                VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR ->
+                    Result.success(Unit)
                 VoiceAssistantRouter.TvAssistantAction.OPEN_LIVE_TV -> wifiController.sendKey(TvKeyCode.GUIDE)
                 VoiceAssistantRouter.TvAssistantAction.GO_HOME -> wifiController.sendKey(TvKeyCode.HOME)
                 VoiceAssistantRouter.TvAssistantAction.GO_BACK -> wifiController.sendKey(TvKeyCode.BACK)

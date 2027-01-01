@@ -117,6 +117,9 @@ class MainActivity : ComponentActivity() {
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
                 val tldrPackageVerified by vm.tldrPackageVerified.collectAsState()
+                val tldrInstallStatus by vm.tldrInstallStatus.collectAsState()
+                val tldrChecking by vm.tldrChecking.collectAsState()
+                val tldrStatusMessage by vm.tldrStatusMessage.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
                 val assistantState by vm.assistantState.collectAsState()
@@ -346,8 +349,12 @@ class MainActivity : ComponentActivity() {
                                 currentAppPackage = currentAppPackage,
                                 tldrPackageName = tldrPackageName,
                                 tldrPackageVerified = tldrPackageVerified,
+                                tldrInstallStatus = tldrInstallStatus,
+                                tldrChecking = tldrChecking,
+                                tldrStatusMessage = tldrStatusMessage,
                                 hapticStrength = hapticStrength,
                                 onAction = { vm.handleRemoteAction(it) },
+                                onCheckTldrInstalled = { vm.checkTldrInstalledOnTv() },
                                 onSaveTldrPackage = { pkg, verifiedFromTv ->
                                     vm.saveTldrPackage(pkg, verifiedFromTv)
                                     val label = if (verifiedFromTv) "Saved verified TLDR: $pkg" else "Saved TLDR target: $pkg"

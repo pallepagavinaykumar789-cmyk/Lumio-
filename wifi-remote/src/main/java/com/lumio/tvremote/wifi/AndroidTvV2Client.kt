@@ -302,7 +302,7 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.13.2",
+                                        appVersion = "0.13.3",
                                     ),
                                 )
                                 configureSent = true
