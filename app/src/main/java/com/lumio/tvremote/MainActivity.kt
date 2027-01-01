@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
                 val currentAppPackage by vm.currentAppPackage.collectAsState()
                 val volumeState by vm.volumeState.collectAsState()
                 val imeState by vm.imeState.collectAsState()
+                val searchFieldText by vm.searchFieldText.collectAsState()
                 val wifiFeedback by vm.wifiFeedback.collectAsState()
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
@@ -322,8 +323,10 @@ class MainActivity : ComponentActivity() {
                                 feedback = remoteFeedback,
                                 isVoiceListening = isVoiceListening,
                                 hapticStrength = hapticStrength,
+                                tvSearchFocused = imeState.focused,
                                 onRetryConnect = { vm.reconnectControl() },
                                 onOpenWifi = { currentTab = AppTab.WIFI },
+                                onOpenKeyboardSearch = { currentTab = AppTab.KEYBOARD },
                                 onAction = { vm.handleRemoteAction(it) },
                                 onRequestVoiceSearch = {
                                     val granted = ContextCompat.checkSelfPermission(
@@ -351,12 +354,16 @@ class MainActivity : ComponentActivity() {
                             AppTab.KEYBOARD -> KeyboardScreen(
                                 controlConnected = controlReady,
                                 imeState = imeState,
+                                searchText = searchFieldText,
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,
-                                onSendText = { text, submitEnter, useKeyFallbackOnly ->
-                                    vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly)
+                                onSearchTextChange = { vm.updateSearchFieldText(it) },
+                                onSendText = { text, submitEnter, useKeyFallbackOnly, onSubmitted ->
+                                    vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly, onSubmitted)
                                 },
-                                onSearchOnYouTube = { vm.searchOnYouTube(it) },
+                                onSearchOnYouTube = { query, onSubmitted ->
+                                    vm.searchOnYouTube(query, onSubmitted)
+                                },
                                 onClearTvField = { vm.clearTvTextField() },
                                 onSendEnter = { vm.sendEnterKey() },
                                 onSendBackspace = { vm.sendBackspaceKey() },

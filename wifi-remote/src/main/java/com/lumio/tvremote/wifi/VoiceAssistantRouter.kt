@@ -41,7 +41,7 @@ object VoiceAssistantRouter {
     }
 
     fun route(rawSpeech: String): AssistantIntent {
-        val original = rawSpeech.trim().replace(Regex("\\s+"), " ")
+        val original = VoiceQueryParser.formatDisplayQuery(rawSpeech)
         if (original.isEmpty()) return AssistantIntent.GeneralKnowledge("")
 
         val lower = original.lowercase()
@@ -231,7 +231,7 @@ object VoiceAssistantRouter {
     }
 
     fun cleanVideoQuery(raw: String): String {
-        return raw.trim()
+        return VoiceQueryParser.formatDisplayQuery(raw)
             .replace(Regex("(?i)\\b(on|in|from)\\s+you\\s?tube\\b"), "")
             .replace(Regex("(?i)\\byou\\s?tube\\b"), "")
             .replace(Regex("(?i)^(please\\s+)?(can\\s+you\\s+|could\\s+you\\s+)?(i\\s+want\\s+to\\s+watch|open\\s+and\\s+play|play\\s+some|play|watch|search\\s+for|search|find\\s+some|find|show\\s+me\\s+some|show\\s+me|show|put\\s+on|look\\s+up)\\s+"), "")
@@ -242,12 +242,14 @@ object VoiceAssistantRouter {
     }
 
     fun buildYouTubeSearchUri(query: String): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        val clean = VoiceQueryParser.formatDisplayQuery(query)
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
         return "https://www.youtube.com/results?search_query=$encoded"
     }
 
     fun buildGoogleSearchUri(query: String): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        val clean = VoiceQueryParser.formatDisplayQuery(query)
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
         return "https://www.google.com/search?q=$encoded"
     }
 }

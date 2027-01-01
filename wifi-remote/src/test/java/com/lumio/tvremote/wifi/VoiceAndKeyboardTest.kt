@@ -43,4 +43,33 @@ class VoiceAndKeyboardTest {
         assertEquals(listOf(36, 37, 62), unicode.keyCodes)
         assertTrue(unicode.unsupportedChars.isNotEmpty())
     }
+
+    @Test
+    fun formatDisplayQuery_cleansPlusAndPercentEncodingAndPreservesLegitimateSymbols() {
+        assertEquals("cat videos", VoiceQueryParser.formatDisplayQuery("cat+videos"))
+        assertEquals("news channel", VoiceQueryParser.formatDisplayQuery("news+channel"))
+        assertEquals("weather in Hyderabad", VoiceQueryParser.formatDisplayQuery("  weather+in+Hyderabad   "))
+        assertEquals("cat videos", VoiceQueryParser.formatDisplayQuery("cat%20%20videos"))
+        assertEquals("top 10 Telugu songs", VoiceQueryParser.formatDisplayQuery("top+10+Telugu+songs"))
+        assertEquals("What's the weather in Hyderabad?", VoiceQueryParser.formatDisplayQuery("What's+the+weather+in+Hyderabad?"))
+        assertEquals("Disney+", VoiceQueryParser.formatDisplayQuery("Disney+"))
+        assertEquals("C++", VoiceQueryParser.formatDisplayQuery("C++"))
+        assertEquals("2+2", VoiceQueryParser.formatDisplayQuery("2+2"))
+    }
+
+    @Test
+    fun voiceParserAndRouter_neverExposePlusSignsInDisplayText() {
+        val cat = VoiceQueryParser.parse("cat+videos+on+YouTube")
+        assertTrue(cat is VoiceQueryParser.ParsedQuery.YouTubeSearch)
+        assertEquals("cat videos", (cat as VoiceQueryParser.ParsedQuery.YouTubeSearch).query)
+        assertEquals("https://www.youtube.com/results?search_query=cat+videos", cat.youtubeSearchUri)
+
+        val news = VoiceQueryParser.parse("  news+channel  ")
+        assertTrue(news is VoiceQueryParser.ParsedQuery.GeneralSearch)
+        assertEquals("news channel", (news as VoiceQueryParser.ParsedQuery.GeneralSearch).query)
+
+        val weather = VoiceAssistantRouter.route("weather+in+Hyderabad")
+        assertTrue(weather is VoiceAssistantRouter.AssistantIntent.WeatherQuery)
+        assertEquals("Hyderabad", (weather as VoiceAssistantRouter.AssistantIntent.WeatherQuery).city)
+    }
 }

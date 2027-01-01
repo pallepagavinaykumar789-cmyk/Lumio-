@@ -142,8 +142,10 @@ fun RemoteScreen(
     feedback: String,
     isVoiceListening: Boolean,
     hapticStrength: HapticStrength,
+    tvSearchFocused: Boolean = false,
     onRetryConnect: () -> Unit,
     onOpenWifi: () -> Unit,
+    onOpenKeyboardSearch: () -> Unit = {},
     onAction: (RemoteAction) -> Unit,
     onRequestVoiceSearch: () -> Unit,
 ) {
@@ -276,7 +278,29 @@ fun RemoteScreen(
                     }
                 }
 
-                if (cleanStatusHint.isNotBlank()) {
+                if (tvSearchFocused) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ElectricBlue.copy(alpha = 0.16f))
+                            .border(0.8.dp, ElectricBlue.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                RemoteHaptics.triggerTap(view, hapticStrength)
+                                onOpenKeyboardSearch()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "TYPE ON PHONE",
+                            color = ElectricBlue,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (cleanStatusHint.isNotBlank()) {
                     Text(
                         text = cleanStatusHint,
                         color = IconSoftGrey.copy(alpha = 0.72f),

@@ -73,6 +73,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _voicePartialText = MutableStateFlow("")
     val voicePartialText: StateFlow<String> = _voicePartialText.asStateFlow()
 
+    private val _searchFieldText = MutableStateFlow("")
+    val searchFieldText: StateFlow<String> = _searchFieldText.asStateFlow()
+
     private val _pendingVoiceQuery = MutableStateFlow<String?>(null)
     val pendingVoiceQuery: StateFlow<String?> = _pendingVoiceQuery.asStateFlow()
 
@@ -190,9 +193,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             }
         },
         onPartialText = { partial ->
-            _voicePartialText.value = partial
+            val cleanPartial = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(partial)
+            _voicePartialText.value = cleanPartial
             if (_assistantState.value.visible && _assistantState.value.phase == VoiceAssistantPhase.LISTENING) {
-                _assistantState.update { it.copy(transcript = partial) }
+                _assistantState.update { it.copy(transcript = cleanPartial) }
             }
         },
         onFinalText = { spoken -> handleRecognizedVoiceQuery(spoken) },
@@ -611,20 +615,28 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun updateSearchFieldText(value: String) {
+        _searchFieldText.value = value
+    }
+
     fun sendTextToTv(
         text: String,
         submitEnter: Boolean = false,
         useKeyFallbackOnly: Boolean = false,
+        onSubmitted: (Boolean) -> Unit = {},
     ) {
         if (!controlReady.value) {
             _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            onSubmitted(false)
             return
         }
-        val payload = text
+        val payload = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(text)
         if (payload.isEmpty()) {
             _remoteFeedback.value = "Type some text first."
+            onSubmitted(false)
             return
         }
+        _searchFieldText.value = payload
         viewModelScope.launch {
             val result = if (!useKeyFallbackOnly && wifiController.isImeFieldFocused()) {
                 wifiController.sendText(payload, replaceExisting = false)
@@ -637,16 +649,18 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     " (unsupported chars skipped: ${delivery.unsupportedChars.joinToString("")})"
                 } else ""
                 _remoteFeedback.value =
-                    "Sent ${delivery.sentCharacters} char(s) via ${delivery.method}$unsupportedNote"
+                    "Sent \"$payload\" (${delivery.sentCharacters} char(s) via ${delivery.method})$unsupportedNote"
                 healthMonitor.recordSuccessfulCommand("${delivery.method}: ${delivery.sentCharacters} chars")
                 if (submitEnter) {
                     delay(120L)
                     wifiController.sendKey(TvKeyCode.ENTER)
                 }
+                onSubmitted(true)
             }.onFailure { err ->
                 val msg = err.message ?: "Failed to deliver text to TV."
                 _remoteFeedback.value = msg
                 healthMonitor.addLog(DiagnosticSeverity.WARN, "Keyboard", msg, "Did not report fake success")
+                onSubmitted(false)
             }
         }
     }
@@ -667,9 +681,13 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun searchOnYouTube(rawQuery: String) {
+    fun searchOnYouTube(
+        rawQuery: String,
+        onSubmitted: (Boolean) -> Unit = {},
+    ) {
         if (!controlReady.value) {
             _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            onSubmitted(false)
             return
         }
         val parsed = com.lumio.tvremote.wifi.VoiceQueryParser.parse(rawQuery)
@@ -677,17 +695,20 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.YouTubeSearch -> parsed.query
             is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.GeneralSearch -> parsed.query
         }
+        _searchFieldText.value = cleanQuery
         val uri = com.lumio.tvremote.wifi.VoiceQueryParser.buildYouTubeSearchUri(cleanQuery)
         viewModelScope.launch {
             val res = wifiController.launchAppLink(uri)
             res.onSuccess {
                 _remoteFeedback.value =
-                    "Sent YouTube search link for \"$cleanQuery\" to TV. (Note: V2 protocol does not confirm visual results.)"
+                    "Sent YouTube search for \"$cleanQuery\" to TV. (Note: V2 protocol does not confirm visual results.)"
                 healthMonitor.recordSuccessfulCommand("YouTube Search: $cleanQuery")
+                onSubmitted(true)
             }.onFailure { err ->
                 val msg = "YouTube search failed: ${err.message ?: "Socket error"}"
                 _remoteFeedback.value = msg
                 healthMonitor.recordCommandFailure("YouTube Search", msg)
+                onSubmitted(false)
             }
         }
     }
@@ -887,7 +908,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun processVoiceQuery(spoken: String, bypassDebounce: Boolean) {
-        val cleaned = spoken.trim()
+        val cleaned = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(spoken)
         if (cleaned.isEmpty()) return
 
         // Prevent duplicate accidental executions within 1.5s
@@ -900,6 +921,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
         lastAssistantQuery = cleaned
         lastAssistantQueryAtMs = now
+        _searchFieldText.value = cleaned
 
         _assistantState.value = VoiceAssistantUiState(
             visible = true,
