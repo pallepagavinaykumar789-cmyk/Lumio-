@@ -116,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 val hapticStrength by vm.hapticStrength.collectAsState()
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
+                val tldrPackageVerified by vm.tldrPackageVerified.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
                 val assistantState by vm.assistantState.collectAsState()
@@ -224,7 +225,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pinState = pairingState as? PairingState.PinRequired
-                if (currentTab == AppTab.REMOTE && pinState != null) {
+                if (currentTab == AppTab.REMOTE && pinState != null && (!vm.hasSavedPairing() || credentialRejected)) {
                     var pinInput by remember(pinState.host) { mutableStateOf("") }
                     AlertDialog(
                         onDismissRequest = { },
@@ -344,11 +345,13 @@ class MainActivity : ComponentActivity() {
                                 controlConnected = controlReady,
                                 currentAppPackage = currentAppPackage,
                                 tldrPackageName = tldrPackageName,
+                                tldrPackageVerified = tldrPackageVerified,
                                 hapticStrength = hapticStrength,
                                 onAction = { vm.handleRemoteAction(it) },
-                                onSaveTldrPackage = {
-                                    vm.saveTldrPackage(it)
-                                    Toast.makeText(this@MainActivity, "Saved TLDR target: $it", Toast.LENGTH_SHORT).show()
+                                onSaveTldrPackage = { pkg, verifiedFromTv ->
+                                    vm.saveTldrPackage(pkg, verifiedFromTv)
+                                    val label = if (verifiedFromTv) "Saved verified TLDR: $pkg" else "Saved TLDR target: $pkg"
+                                    Toast.makeText(this@MainActivity, label, Toast.LENGTH_SHORT).show()
                                 },
                             )
                             AppTab.KEYBOARD -> KeyboardScreen(
@@ -358,6 +361,7 @@ class MainActivity : ComponentActivity() {
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,
                                 onSearchTextChange = { vm.updateSearchFieldText(it) },
+                                onSyncLiveText = { vm.syncLiveTextToTv(it) },
                                 onSendText = { text, submitEnter, useKeyFallbackOnly, onSubmitted ->
                                     vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly, onSubmitted)
                                 },

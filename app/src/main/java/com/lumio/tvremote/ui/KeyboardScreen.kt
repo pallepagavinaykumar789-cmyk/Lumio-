@@ -65,6 +65,7 @@ fun KeyboardScreen(
     feedback: String,
     hapticStrength: HapticStrength,
     onSearchTextChange: (String) -> Unit,
+    onSyncLiveText: (String) -> Unit = {},
     onSendText: (
         text: String,
         submitEnter: Boolean,
@@ -83,6 +84,7 @@ fun KeyboardScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var useKeyFallbackOnly by rememberSaveable { mutableStateOf(false) }
+    var liveSyncEnabled by rememberSaveable { mutableStateOf(true) }
 
     val openPhoneKeyboard: () -> Unit = {
         runCatching { focusRequester.requestFocus() }
@@ -121,6 +123,16 @@ fun KeyboardScreen(
         }
     }
 
+    // Debounced live sync via full-range replacement (prevents duplicate characters!).
+    LaunchedEffect(searchText, liveSyncEnabled, imeState.focused, useKeyFallbackOnly, controlConnected) {
+        if (!controlConnected || !liveSyncEnabled || useKeyFallbackOnly || !imeState.focused) return@LaunchedEffect
+        delay(220L)
+        val cleaned = VoiceQueryParser.formatDisplayQuery(searchText)
+        if (cleaned.isNotEmpty() && cleaned != imeState.value) {
+            onSyncLiveText(cleaned)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -147,16 +159,24 @@ fun KeyboardScreen(
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
-                when {
-                    !controlConnected -> "TV is disconnected."
-                    imeState.focused -> "TV IME field active${if (imeState.label.isNotBlank()) " (${imeState.label})" else ""} — type below and press Search."
-                    else -> "No TV IME field reported — automatic ASCII key-injection fallback will be used."
-                },
-                modifier = Modifier.padding(12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = statusColor,
-            )
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    when {
+                        !controlConnected -> "TV is disconnected."
+                        imeState.focused -> "TV IME field active${if (imeState.label.isNotBlank()) " (${imeState.label})" else ""} — live replacement sync ${if (liveSyncEnabled && !useKeyFallbackOnly) "ON" else "OFF"}."
+                        else -> "No TV IME field reported — automatic ASCII key-injection fallback will be used on Send/Search."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = statusColor,
+                )
+                if (imeState.focused && imeState.value.isNotEmpty()) {
+                    Text(
+                        "TV field currently shows: \"${imeState.value}\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         Card(
@@ -213,7 +233,13 @@ fun KeyboardScreen(
                     FilterChip(
                         selected = useKeyFallbackOnly,
                         onClick = { useKeyFallbackOnly = true },
-                        label = { Text("Key Fallback Only") },
+                        label = { Text("Key Fallback") },
+                    )
+                    FilterChip(
+                        selected = liveSyncEnabled && !useKeyFallbackOnly,
+                        enabled = !useKeyFallbackOnly,
+                        onClick = { liveSyncEnabled = !liveSyncEnabled },
+                        label = { Text("Live Sync") },
                     )
                 }
 

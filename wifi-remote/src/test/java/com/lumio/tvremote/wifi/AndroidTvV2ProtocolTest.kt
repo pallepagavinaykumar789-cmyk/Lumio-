@@ -86,4 +86,24 @@ class AndroidTvV2ProtocolTest {
         )!!
         assertEquals(link, ProtobufLite.getString(body, 1))
     }
+
+    @Test
+    fun remoteImeBatchEdit_supportsFullRangeReplacementAndUnicode() {
+        val frame = AndroidTvV2Client.buildRemoteImeBatchEdit(
+            imeCounter = 4L,
+            fieldCounter = 2L,
+            text = "తెలుగు cat videos",
+            start = 0,
+            end = 4,
+        )
+        val root = ProtobufLite.decode(ProtobufLite.readDelimitedFrame(ByteArrayInputStream(frame))!!)
+        val body = ProtobufLite.getMessage(root, 21)!!
+        assertEquals(4L, ProtobufLite.getVarint(body, 1))
+        assertEquals(2L, ProtobufLite.getVarint(body, 2))
+        val edit = ProtobufLite.getMessage(body, 3)!!
+        val imeObj = ProtobufLite.getMessage(edit, 2)!!
+        assertEquals(0L, ProtobufLite.getVarint(imeObj, 1))
+        assertEquals(4L, ProtobufLite.getVarint(imeObj, 2))
+        assertEquals("తెలుగు cat videos", ProtobufLite.getString(imeObj, 3))
+    }
 }

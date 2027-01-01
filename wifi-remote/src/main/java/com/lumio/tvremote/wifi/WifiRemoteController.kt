@@ -353,6 +353,18 @@ class WifiRemoteController(context: Context) {
     fun isImeFieldFocused(): Boolean = v2Client.isImeFieldFocused()
     fun hasImeCounter(): Boolean = v2Client.hasImeCounter()
 
+    fun isControlHealthy(): Boolean = _controlReady.value && v2Client.isControlHealthy()
+
+    /**
+     * Closes a silent/half-open control socket after screen lock without clearing saved pairing.
+     */
+    fun disconnectStaleControl() {
+        v2Client.closeControl()
+        _controlConnected.value = false
+        _controlReady.value = false
+        _imeState.value = AndroidTvV2Client.ImeState(focused = false)
+    }
+
     fun forgetPairing() {
         v2Client.closeAll()
         prefs.edit()

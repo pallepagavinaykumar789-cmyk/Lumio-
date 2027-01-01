@@ -15,6 +15,7 @@ import java.net.Socket
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
@@ -41,9 +42,11 @@ class AndroidTvV2Client(
     private var pairingHost: String? = null
 
     // Active control session (port 6466)
-    private var controlSocket: SSLSocket? = null
-    private var controlOut: OutputStream? = null
+    @Volatile private var controlSocket: SSLSocket? = null
+    @Volatile private var controlOut: OutputStream? = null
     private var controlReaderJob: Job? = null
+    private val controlSessionSeq = AtomicLong(0L)
+    @Volatile private var lastControlFrameMs: Long = 0L
 
     private val pairingInProgress = AtomicBoolean(false)
     private val controlConnecting = AtomicBoolean(false)
@@ -54,6 +57,7 @@ class AndroidTvV2Client(
     @Volatile private var lastFieldValue: String = ""
     @Volatile private var hasImeCounter: Boolean = false
     @Volatile private var hasFocusedImeField: Boolean = false
+    @Volatile private var lastAppPackage: String = ""
 
     data class PairingStartResult(
         val host: String,
@@ -265,8 +269,10 @@ class AndroidTvV2Client(
 
             val out = socket.outputStream
             val input = socket.inputStream
+            val mySession = controlSessionSeq.incrementAndGet()
             controlSocket = socket
             controlOut = out
+            lastControlFrameMs = System.currentTimeMillis()
             hasFocusedImeField = false
 
             callbacks.onConnected(cleanHost)
@@ -275,14 +281,15 @@ class AndroidTvV2Client(
                 var readyNotified = false
                 var configureSent = false
                 fun notifyReadyOnce() {
-                    if (!readyNotified) {
+                    if (!readyNotified && controlSessionSeq.get() == mySession) {
                         readyNotified = true
                         callbacks.onReady(cleanHost)
                     }
                 }
                 try {
-                    while (isActive && !socket.isClosed) {
+                    while (isActive && !socket.isClosed && controlSessionSeq.get() == mySession) {
                         val frame = ProtobufLite.readDelimitedFrame(input) ?: break
+                        lastControlFrameMs = System.currentTimeMillis()
                         val msg = ProtobufLite.decode(frame)
                         when {
                             ProtobufLite.has(msg, RM_CONFIGURE) -> {
@@ -295,7 +302,7 @@ class AndroidTvV2Client(
                                         model = android.os.Build.MODEL ?: "OnePlus 12",
                                         vendor = android.os.Build.MANUFACTURER ?: "OnePlus",
                                         packageName = "com.lumio.tvremote",
-                                        appVersion = "0.13.1",
+                                        appVersion = "0.13.2",
                                     ),
                                 )
                                 configureSent = true
@@ -342,37 +349,30 @@ class AndroidTvV2Client(
                                     ),
                                 )
                             }
-                            ProtobufLite.has(msg, RM_IME_KEY_INJECT) -> {
-                                val ime = ProtobufLite.getMessage(msg, RM_IME_KEY_INJECT) ?: emptyMap()
-                                val appInfo = ProtobufLite.getMessage(ime, 1) ?: emptyMap()
-                                val pkg = ProtobufLite.getString(appInfo, 12)
-                                if (pkg.isNotBlank()) {
-                                    callbacks.onCurrentApp(pkg)
-                                }
-                                val field = ProtobufLite.getMessage(ime, 2)
-                                if (field != null) {
-                                    lastFieldCounter = ProtobufLite.getVarint(field, 1)
-                                    val fieldValue = ProtobufLite.getString(field, 2)
-                                    lastFieldValue = fieldValue
-                                    hasFocusedImeField = true
-                                    callbacks.onImeStateChanged(
-                                        ImeState(
-                                            focused = true,
-                                            label = ProtobufLite.getString(field, 6),
-                                            value = fieldValue,
-                                        ),
-                                    )
+                            ProtobufLite.has(msg, RM_ERROR) -> {
+                                val detail = "TV rejected the last command (RemoteError). App or action may not be installed/supported."
+                                callbacks.onRemoteError(detail)
+                                callbacks.onEvent(detail)
+                            }
+                        }
+                        // Decode IME fields (20, 21, 22) independently because a single RemoteMessage
+                        // envelope can carry more than one IME payload.
+                        if (ProtobufLite.has(msg, RM_IME_KEY_INJECT)) {
+                            val ime = ProtobufLite.getMessage(msg, RM_IME_KEY_INJECT) ?: emptyMap()
+                            val appInfo = ProtobufLite.getMessage(ime, 1) ?: emptyMap()
+                            val pkg = ProtobufLite.getString(appInfo, 12)
+                            val field = ProtobufLite.getMessage(ime, 2)
+                            if (pkg.isNotBlank()) {
+                                val appChanged = lastAppPackage.isNotBlank() && pkg != lastAppPackage
+                                lastAppPackage = pkg
+                                callbacks.onCurrentApp(pkg)
+                                if (appChanged && field == null) {
+                                    hasFocusedImeField = false
+                                    lastFieldValue = ""
+                                    callbacks.onImeStateChanged(ImeState(focused = false))
                                 }
                             }
-                            ProtobufLite.has(msg, RM_IME_BATCH_EDIT) -> {
-                                val edit = ProtobufLite.getMessage(msg, RM_IME_BATCH_EDIT) ?: emptyMap()
-                                lastImeCounter = ProtobufLite.getVarint(edit, 1)
-                                lastFieldCounter = ProtobufLite.getVarint(edit, 2)
-                                hasImeCounter = true
-                            }
-                            ProtobufLite.has(msg, RM_IME_SHOW_REQUEST) -> {
-                                val show = ProtobufLite.getMessage(msg, RM_IME_SHOW_REQUEST) ?: emptyMap()
-                                val field = ProtobufLite.getMessage(show, 2) ?: emptyMap()
+                            if (field != null) {
                                 lastFieldCounter = ProtobufLite.getVarint(field, 1)
                                 val fieldValue = ProtobufLite.getString(field, 2)
                                 lastFieldValue = fieldValue
@@ -385,20 +385,41 @@ class AndroidTvV2Client(
                                     ),
                                 )
                             }
-                            ProtobufLite.has(msg, RM_ERROR) -> {
-                                val detail = "TV rejected the last command (RemoteError). App or action may not be installed/supported."
-                                callbacks.onRemoteError(detail)
-                                callbacks.onEvent(detail)
+                        }
+                        if (ProtobufLite.has(msg, RM_IME_BATCH_EDIT)) {
+                            val edit = ProtobufLite.getMessage(msg, RM_IME_BATCH_EDIT) ?: emptyMap()
+                            lastImeCounter = ProtobufLite.getVarint(edit, 1)
+                            lastFieldCounter = ProtobufLite.getVarint(edit, 2)
+                            hasImeCounter = true
+                        }
+                        if (ProtobufLite.has(msg, RM_IME_SHOW_REQUEST)) {
+                            val show = ProtobufLite.getMessage(msg, RM_IME_SHOW_REQUEST) ?: emptyMap()
+                            val field = ProtobufLite.getMessage(show, 2)
+                            if (field != null) {
+                                lastFieldCounter = ProtobufLite.getVarint(field, 1)
+                                val fieldValue = ProtobufLite.getString(field, 2)
+                                lastFieldValue = fieldValue
+                                hasFocusedImeField = true
+                                callbacks.onImeStateChanged(
+                                    ImeState(
+                                        focused = true,
+                                        label = ProtobufLite.getString(field, 6),
+                                        value = fieldValue,
+                                    ),
+                                )
                             }
                         }
                     }
-                    callbacks.onDisconnected("TV closed control connection")
+                    if (controlSessionSeq.get() == mySession) {
+                        callbacks.onDisconnected("TV closed control connection")
+                    }
                 } catch (e: Exception) {
-                    if (isActive) {
+                    if (isActive && controlSessionSeq.get() == mySession) {
                         callbacks.onDisconnected(e.message ?: e::class.java.simpleName)
                     }
                 } finally {
-                    closeControl()
+                    try { socket.close() } catch (_: Exception) {}
+                    closeControlIfSession(mySession)
                 }
             }
 
@@ -443,9 +464,18 @@ class AndroidTvV2Client(
                 IllegalStateException("No text field is currently focused on the TV."),
             )
         }
-        val currentLen = lastFieldValue.length
+        val currentVal = lastFieldValue
+        if (replaceExisting && text == currentVal) {
+            return Result.success(
+                TextDeliveryResult(
+                    method = "TV IME (already synced)",
+                    sentCharacters = 0,
+                ),
+            )
+        }
+        val currentLen = currentVal.length
         val start = if (replaceExisting) 0 else currentLen
-        val end = currentLen
+        val end = currentLen.coerceAtLeast(start)
         val result = sendControlFrame(
             buildRemoteImeBatchEdit(
                 imeCounter = lastImeCounter,
@@ -456,7 +486,7 @@ class AndroidTvV2Client(
             ),
         )
         return if (result.isSuccess) {
-            lastFieldValue = if (replaceExisting) text else (lastFieldValue + text)
+            lastFieldValue = if (replaceExisting) text else (currentVal + text)
             Result.success(
                 TextDeliveryResult(
                     method = if (hasImeCounter) "TV IME (batch edit)" else "TV IME (default counter)",
@@ -538,7 +568,19 @@ class AndroidTvV2Client(
     fun isImeFieldFocused(): Boolean = hasFocusedImeField
     fun hasImeCounter(): Boolean = hasImeCounter
 
-    fun isControlConnected(): Boolean = controlSocket?.let { it.isConnected && !it.isClosed } == true
+    fun isControlConnected(): Boolean =
+        controlSocket?.let { it.isConnected && !it.isClosed && !it.isInputShutdown && !it.isOutputShutdown } == true
+
+    /**
+     * Checks real socket liveness and frame freshness (Android TV V2 sends ping requests ~every 5s).
+     * Returns false after phone sleep/lock if the socket went silent or half-open.
+     */
+    fun isControlHealthy(maxIdleMs: Long = CONTROL_IDLE_HEALTH_MS): Boolean {
+        if (!isControlConnected()) return false
+        val last = lastControlFrameMs
+        if (last <= 0L) return false
+        return (System.currentTimeMillis() - last) <= maxIdleMs
+    }
 
     fun closePairing() {
         try { pairingSocket?.close() } catch (_: Exception) {}
@@ -549,15 +591,33 @@ class AndroidTvV2Client(
         pairingHost = null
     }
 
+    @Synchronized
     fun closeControl() {
+        controlSessionSeq.incrementAndGet()
         controlReaderJob?.cancel()
         controlReaderJob = null
         try { controlSocket?.close() } catch (_: Exception) {}
         controlSocket = null
         controlOut = null
+        lastControlFrameMs = 0L
         hasFocusedImeField = false
         hasImeCounter = false
         lastFieldValue = ""
+        lastAppPackage = ""
+    }
+
+    @Synchronized
+    private fun closeControlIfSession(session: Long) {
+        if (controlSessionSeq.get() != session) return
+        controlReaderJob = null
+        try { controlSocket?.close() } catch (_: Exception) {}
+        controlSocket = null
+        controlOut = null
+        lastControlFrameMs = 0L
+        hasFocusedImeField = false
+        hasImeCounter = false
+        lastFieldValue = ""
+        lastAppPackage = ""
     }
 
     fun closeAll() {
@@ -609,6 +669,7 @@ class AndroidTvV2Client(
         const val DIRECTION_END_LONG = 2
         const val DIRECTION_SHORT = 3
         private const val CONTROL_READ_TIMEOUT_MS = 30_000
+        private const val CONTROL_IDLE_HEALTH_MS = 12_000L
 
         private const val PM_PROTOCOL_VERSION = 1
         private const val PM_STATUS = 2

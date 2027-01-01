@@ -19,9 +19,14 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -38,11 +43,13 @@ fun AppsScreen(
     controlConnected: Boolean,
     currentAppPackage: String?,
     tldrPackageName: String,
+    tldrPackageVerified: Boolean = false,
     hapticStrength: HapticStrength,
     onAction: (RemoteAction) -> Unit,
-    onSaveTldrPackage: (String) -> Unit,
+    onSaveTldrPackage: (packageName: String, verifiedFromTv: Boolean) -> Unit,
 ) {
     val view = LocalView.current
+    var manualTldrPkg by remember(tldrPackageName) { mutableStateOf(tldrPackageName) }
     val tap: (RemoteAction) -> Unit = { action ->
         RemoteHaptics.triggerTap(view, hapticStrength)
         onAction(action)
@@ -113,7 +120,12 @@ fun AppsScreen(
                     }
                 }
                 Text(
-                    "Note: Google TV Remote V2 uses app deep links (netflix:// / youtube.com) and cannot list all installed TV apps automatically.",
+                    "TLDR target: $tldrPackageName (${if (tldrPackageVerified) "Verified from TV" else "Default — verify below if launch fails"})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Note: Google TV Remote V2 uses app deep links (netflix:// / youtube.com / market://launch?id=...) and cannot list installed TV apps automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -130,9 +142,9 @@ fun AppsScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Live TV App Detector", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Live TV App Detector (TLDR Fix)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Open TLDR on your Lumio Vision 9 with your physical remote while connected here to capture its exact package name.",
+                    "Open TLDR on your Lumio Vision 9 with your physical remote while connected here to capture its exact installed package name (Remote V2 reports the active package in field 20).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -154,12 +166,33 @@ fun AppsScreen(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedButton(onClick = {
+                        Button(onClick = {
                             RemoteHaptics.triggerTap(view, hapticStrength)
-                            onSaveTldrPackage(currentAppPackage)
+                            onSaveTldrPackage(currentAppPackage, true)
                         }) {
-                            Text("Save as TLDR")
+                            Text("Save & Use as TLDR")
                         }
+                    }
+                }
+                OutlinedTextField(
+                    value = manualTldrPkg,
+                    onValueChange = { manualTldrPkg = it },
+                    label = { Text("TLDR package or deep link") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        enabled = manualTldrPkg.isNotBlank(),
+                        onClick = {
+                            RemoteHaptics.triggerTap(view, hapticStrength)
+                            onSaveTldrPackage(manualTldrPkg.trim(), false)
+                        },
+                    ) {
+                        Text("Save Manual Target")
                     }
                 }
             }
