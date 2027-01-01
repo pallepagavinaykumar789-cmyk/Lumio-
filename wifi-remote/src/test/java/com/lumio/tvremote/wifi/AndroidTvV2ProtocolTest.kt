@@ -106,4 +106,40 @@ class AndroidTvV2ProtocolTest {
         assertEquals(4L, ProtobufLite.getVarint(imeObj, 2))
         assertEquals("తెలుగు cat videos", ProtobufLite.getString(imeObj, 3))
     }
+
+    @Test
+    fun tvConfigureInfo_decodesDeviceAndFeatures() {
+        val dev = ProtobufLite.Writer()
+            .string(1, "Vision 9")
+            .string(2, "Lumio")
+            .string(5, "com.google.android.tv.remote.service")
+            .string(6, "5.2.0")
+        val cfg = ProtobufLite.Writer()
+            .varint(1, 623L) // PING | KEY | IME | VOICE | POWER | VOLUME | APP_LINK
+            .message(2, dev)
+        val decoded = ProtobufLite.decode(cfg.toByteArray())
+        val info = AndroidTvV2Client.parseTvConfigureInfo(decoded)
+
+        assertTrue(info.configured)
+        assertEquals("Lumio Vision 9", info.displayName())
+        assertEquals("com.google.android.tv.remote.service", info.packageName)
+        assertEquals("5.2.0", info.appVersion)
+        assertTrue(info.supportsPing)
+        assertTrue(info.supportsKey)
+        assertTrue(info.supportsIme)
+        assertTrue(info.supportsVoice)
+        assertTrue(info.supportsPower)
+        assertTrue(info.supportsVolume)
+        assertTrue(info.supportsAppLink)
+    }
+
+    @Test
+    fun tvSystemInfo_reportsMissingImeAndVoiceHonestly() {
+        val cfg = ProtobufLite.Writer().varint(1, AndroidTvV2Client.FEATURE_KEY)
+        val info = AndroidTvV2Client.parseTvConfigureInfo(ProtobufLite.decode(cfg.toByteArray()))
+        assertTrue(info.supportsKey)
+        assertEquals(false, info.supportsIme)
+        assertEquals(false, info.supportsVoice)
+        assertEquals("KEY", info.featureSummary())
+    }
 }

@@ -138,6 +138,8 @@ class MainActivity : ComponentActivity() {
                 val currentAppPackage by vm.currentAppPackage.collectAsState()
                 val volumeState by vm.volumeState.collectAsState()
                 val imeState by vm.imeState.collectAsState()
+                val tvSystemInfo by vm.tvSystemInfo.collectAsState()
+                val tvVoiceSupported by vm.tvVoiceSupported.collectAsState()
                 val searchFieldText by vm.searchFieldText.collectAsState()
                 val wifiFeedback by vm.wifiFeedback.collectAsState()
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
@@ -147,6 +149,7 @@ class MainActivity : ComponentActivity() {
                 VoiceAssistantDialog(
                     state = assistantState,
                     spokenRepliesEnabled = spokenRepliesEnabled,
+                    tvVoiceSupported = controlReady && tvVoiceSupported,
                     onToggleSpokenReplies = { vm.toggleSpokenReplies() },
                     onRetryListen = {
                         val granted = ContextCompat.checkSelfPermission(
@@ -166,6 +169,17 @@ class MainActivity : ComponentActivity() {
                         ) == PackageManager.PERMISSION_GRANTED
                         if (granted) {
                             vm.startPhoneSpeechFallback()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onStartTvVoiceStream = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            vm.triggerTvNativeAssistant()
                         } else {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
@@ -347,6 +361,7 @@ class MainActivity : ComponentActivity() {
                             AppTab.APPS -> AppsScreen(
                                 controlConnected = controlReady,
                                 currentAppPackage = currentAppPackage,
+                                currentAppLabel = tvSystemInfo.activeAppLabel,
                                 tldrPackageName = tldrPackageName,
                                 tldrPackageVerified = tldrPackageVerified,
                                 tldrInstallStatus = tldrInstallStatus,
@@ -364,6 +379,7 @@ class MainActivity : ComponentActivity() {
                             AppTab.KEYBOARD -> KeyboardScreen(
                                 controlConnected = controlReady,
                                 imeState = imeState,
+                                tvSystemInfo = tvSystemInfo,
                                 searchText = searchFieldText,
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,

@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
 fun KeyboardScreen(
     controlConnected: Boolean,
     imeState: AndroidTvV2Client.ImeState,
+    tvSystemInfo: AndroidTvV2Client.TvSystemInfo = AndroidTvV2Client.TvSystemInfo(),
     searchText: String,
     feedback: String,
     hapticStrength: HapticStrength,
@@ -133,6 +134,13 @@ fun KeyboardScreen(
         }
     }
 
+    val activePkg = tvSystemInfo.activeAppPackage
+    val activeLabel = tvSystemInfo.activeAppLabel
+    val isCustomKeyboardApp = activePkg.contains("youtube", ignoreCase = true) ||
+        activePkg.contains("netflix", ignoreCase = true) ||
+        activePkg.contains("amazon", ignoreCase = true) ||
+        activePkg.contains("primevideo", ignoreCase = true)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -164,16 +172,47 @@ fun KeyboardScreen(
                     when {
                         !controlConnected -> "TV is disconnected."
                         imeState.focused -> "TV IME field active${if (imeState.label.isNotBlank()) " (${imeState.label})" else ""} — live replacement sync ${if (liveSyncEnabled && !useKeyFallbackOnly) "ON" else "OFF"}."
-                        else -> "No TV IME field reported — automatic ASCII key-injection fallback will be used on Send/Search."
+                        tvSystemInfo.configured && !tvSystemInfo.supportsIme ->
+                            "This TV did not advertise IME support — Send/Search will use paced ASCII key injection."
+                        isCustomKeyboardApp ->
+                            "Currently in ${activeLabel.ifBlank { activePkg }} — its custom keyboard may not expose Android IME. Use 'Search on YouTube TV' or tap 'Open Search'."
+                        else ->
+                            "No TV text box open yet — select a search bar on your TV (or tap 'Open Search'). Send/Search uses ASCII key injection until IME activates."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = statusColor,
                 )
+                if (controlConnected && tvSystemInfo.configured) {
+                    val appSuffix = when {
+                        activeLabel.isNotBlank() && activePkg.isNotBlank() -> " • App: $activeLabel ($activePkg)"
+                        activePkg.isNotBlank() -> " • App: $activePkg"
+                        else -> ""
+                    }
+                    val pwr = when (tvSystemInfo.isTvOn) {
+                        true -> "ON"
+                        false -> "STANDBY"
+                        null -> ""
+                    }
+                    val header = listOfNotNull(
+                        tvSystemInfo.displayName(),
+                        pwr.takeIf { it.isNotEmpty() },
+                    ).joinToString(" • ")
+                    Text(
+                        "$header$appSuffix",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Features: ${tvSystemInfo.featureSummary()}  •  IME #${imeState.imeCounter}/${imeState.fieldCounter} (req: ${imeState.showRequestCount})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (imeState.focused && imeState.value.isNotEmpty()) {
                     Text(
                         "TV field currently shows: \"${imeState.value}\"",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
             }

@@ -86,9 +86,11 @@ data class VoiceAssistantUiState(
 fun VoiceAssistantDialog(
     state: VoiceAssistantUiState,
     spokenRepliesEnabled: Boolean,
+    tvVoiceSupported: Boolean = false,
     onToggleSpokenReplies: () -> Unit,
     onRetryListen: () -> Unit,
     onUsePhoneMic: () -> Unit = onRetryListen,
+    onStartTvVoiceStream: (() -> Unit)? = null,
     onRunExampleQuery: (String) -> Unit,
     onRequestLocationPermission: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -238,6 +240,15 @@ fun VoiceAssistantDialog(
                         Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Use Phone Mic → TV", color = Color.White)
+                    }
+                } else if (tvVoiceSupported && onStartTvVoiceStream != null && state.phase != VoiceAssistantPhase.PROCESSING) {
+                    OutlinedButton(
+                        onClick = onStartTvVoiceStream,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = AssistantBlue, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Stream Mic Directly to TV (V2)", color = AssistantBlue, fontSize = 12.sp)
                     }
                 }
 

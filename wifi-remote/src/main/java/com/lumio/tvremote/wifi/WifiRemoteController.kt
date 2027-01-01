@@ -67,6 +67,9 @@ class WifiRemoteController(context: Context) {
     private val _tvVoiceSupported = MutableStateFlow(false)
     val tvVoiceSupported: StateFlow<Boolean> = _tvVoiceSupported.asStateFlow()
 
+    private val _tvSystemInfo = MutableStateFlow(AndroidTvV2Client.TvSystemInfo())
+    val tvSystemInfo: StateFlow<AndroidTvV2Client.TvSystemInfo> = _tvSystemInfo.asStateFlow()
+
     private val _credentialRejected = MutableStateFlow(false)
     val credentialRejected: StateFlow<Boolean> = _credentialRejected.asStateFlow()
 
@@ -297,6 +300,9 @@ class WifiRemoteController(context: Context) {
                 onCurrentApp = { pkg ->
                     _currentAppPackage.value = pkg
                 },
+                onTvSystemInfoChanged = { info ->
+                    _tvSystemInfo.value = info
+                },
                 onVolumeChanged = { vol ->
                     _volumeState.value = vol
                 },
@@ -363,6 +369,7 @@ class WifiRemoteController(context: Context) {
         _controlConnected.value = false
         _controlReady.value = false
         _imeState.value = AndroidTvV2Client.ImeState(focused = false)
+        _tvSystemInfo.value = AndroidTvV2Client.TvSystemInfo()
     }
 
     fun forgetPairing() {
@@ -380,6 +387,7 @@ class WifiRemoteController(context: Context) {
         _currentAppPackage.value = null
         _volumeState.value = null
         _imeState.value = AndroidTvV2Client.ImeState(focused = false)
+        _tvSystemInfo.value = AndroidTvV2Client.TvSystemInfo()
         _controlConnected.value = false
         _controlReady.value = false
         _credentialRejected.value = false

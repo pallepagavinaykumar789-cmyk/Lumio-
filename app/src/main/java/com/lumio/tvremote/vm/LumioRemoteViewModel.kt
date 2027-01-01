@@ -148,6 +148,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val currentAppPackage: StateFlow<String?> = wifiController.currentAppPackage
     val volumeState: StateFlow<AndroidTvV2Client.VolumeState?> = wifiController.volumeState
     val imeState: StateFlow<AndroidTvV2Client.ImeState> = wifiController.imeState
+    val tvSystemInfo: StateFlow<AndroidTvV2Client.TvSystemInfo> = wifiController.tvSystemInfo
+    val tvVoiceSupported: StateFlow<Boolean> = wifiController.tvVoiceSupported
 
     private var reconnectJob: Job? = null
     private var assistantJob: Job? = null
@@ -1152,7 +1154,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             showPhoneMicFallback = false,
         )
         viewModelScope.launch {
-            val res = runCatching { wifiController.sendKey(TvKeyCode.ASSIST) }.getOrElse { Result.failure(it) }
+            // Android TV Remote Protocol V2 sends RemoteVoiceBegin in response to KEYCODE_SEARCH (84).
+            val res = runCatching { wifiController.sendKey(TvKeyCode.SEARCH) }.getOrElse { Result.failure(it) }
             if (res.isFailure) {
                 val err = res.exceptionOrNull()?.message ?: "Failed to send Assistant key to TV."
                 _assistantState.value = VoiceAssistantUiState(

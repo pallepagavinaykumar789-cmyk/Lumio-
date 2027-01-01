@@ -82,6 +82,7 @@ private val TldrAmber = Color(0xFFFFB800)
 fun AppsScreen(
     controlConnected: Boolean,
     currentAppPackage: String?,
+    currentAppLabel: String? = null,
     tldrPackageName: String,
     tldrPackageVerified: Boolean = false,
     tldrInstallStatus: TldrInstallStatus = TldrInstallStatus.UNKNOWN,
@@ -435,7 +436,12 @@ fun AppsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        currentAppPackage ?: "Waiting for TV app report…",
+                        when {
+                            !currentAppPackage.isNullOrBlank() && !currentAppLabel.isNullOrBlank() ->
+                                "$currentAppLabel\n$currentAppPackage"
+                            !currentAppPackage.isNullOrBlank() -> currentAppPackage
+                            else -> "Waiting for TV app report…"
+                        },
                         modifier = Modifier.padding(12.dp),
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodyMedium,
