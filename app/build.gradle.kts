@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "0.14.0-tv-detection-ime-voice-fix"
+        versionCode = 22
+        versionName = "0.14.1-new-app-icon"
 
         vectorDrawables {
             useSupportLibrary = true
