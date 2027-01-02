@@ -23,8 +23,8 @@ android {
         applicationId = "com.lumio.tvremote"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.14.1-new-app-icon"
+        versionCode = 23
+        versionName = "0.14.2-clean-keyboard-ui"
 
         vectorDrawables {
             useSupportLibrary = true
