@@ -1013,8 +1013,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             _remoteFeedback.value = "Connect to TV first."
             return
         }
+        val lengthHint = maxOf(_searchFieldText.value.length, lastLiveSyncedText.length)
         viewModelScope.launch {
-            val result = wifiController.clearFocusedText()
+            val result = wifiController.clearFocusedText(knownTextLengthHint = lengthHint)
             result.onSuccess { msg ->
                 lastLiveSyncedText = ""
                 _remoteFeedback.value = msg

@@ -61,6 +61,7 @@ class AndroidTvV2Client(
     @Volatile private var hasStatusFieldCounter: Boolean = false
     @Volatile private var hasFocusedImeField: Boolean = false
     @Volatile private var imeShowRequestCount: Int = 0
+    @Volatile private var lastKeyInjectedCount: Int = 0
     @Volatile private var lastAppPackage: String = ""
     @Volatile private var lastAppLabel: String = ""
     @Volatile private var tvSystemInfo: TvSystemInfo = TvSystemInfo()
@@ -429,6 +430,9 @@ class AndroidTvV2Client(
                                         lastAppPackage = pkg
                                         callbacks.onCurrentApp(pkg)
                                     }
+                                    if (appChanged) {
+                                        lastKeyInjectedCount = 0
+                                    }
                                     if (appLabel.isNotBlank() || appChanged) {
                                         lastAppLabel = appLabel
                                     }
@@ -437,9 +441,11 @@ class AndroidTvV2Client(
                                         activeAppLabel = lastAppLabel,
                                     )
                                     callbacks.onTvSystemInfoChanged(tvSystemInfo)
-                                    if (appChanged && field == null) {
+                                    // Keep IME focus alive if the TV briefly reports a search/keyboard overlay.
+                                    if (appChanged && field == null && !isImeOrSearchOverlay(pkg)) {
                                         hasFocusedImeField = false
                                         lastFieldValue = ""
+                                        lastFieldCounter = 0L
                                         callbacks.onImeStateChanged(
                                             ImeState(
                                                 focused = false,
@@ -455,6 +461,8 @@ class AndroidTvV2Client(
                                 if (ProtobufLite.has(field, 1)) {
                                     lastFieldCounter = ProtobufLite.getVarint(field, 1)
                                     hasStatusFieldCounter = true
+                                } else if (!hasStatusFieldCounter) {
+                                    lastFieldCounter = 0L
                                 }
                                 val fieldValue = ProtobufLite.getString(field, 2)
                                 lastFieldValue = fieldValue
@@ -487,6 +495,9 @@ class AndroidTvV2Client(
                             imeShowRequestCount += 1
                             val show = ProtobufLite.getMessage(msg, RM_IME_SHOW_REQUEST) ?: emptyMap()
                             val field = ProtobufLite.getMessage(show, 2)
+                            // RemoteImeShowRequest always means the TV wants keyboard input —
+                            // even when proto3 omits an empty/default field 2 submessage.
+                            hasFocusedImeField = true
                             if (field != null) {
                                 if (ProtobufLite.has(field, 1)) {
                                     lastFieldCounter = ProtobufLite.getVarint(field, 1)
@@ -494,7 +505,6 @@ class AndroidTvV2Client(
                                 }
                                 val fieldValue = ProtobufLite.getString(field, 2)
                                 lastFieldValue = fieldValue
-                                hasFocusedImeField = true
                                 callbacks.onImeStateChanged(
                                     ImeState(
                                         focused = true,
@@ -508,7 +518,7 @@ class AndroidTvV2Client(
                             } else {
                                 callbacks.onImeStateChanged(
                                     ImeState(
-                                        focused = hasFocusedImeField,
+                                        focused = true,
                                         value = lastFieldValue,
                                         imeCounter = lastImeCounter,
                                         fieldCounter = lastFieldCounter,
@@ -608,11 +618,12 @@ class AndroidTvV2Client(
 
     /**
      * Clears the focused text field on the TV using RemoteImeBatchEdit [0, len) -> "".
-     * Falls back to repeated KEYCODE_DEL only when no IME field is active.
+     * When the TV app uses a custom keyboard without exposing Android IME, sends a
+     * smart length-matched sequence of Backspace keys so longer searches actually clear.
      */
-    suspend fun clearFocusedText(): Result<String> {
+    suspend fun clearFocusedText(knownTextLengthHint: Int = 0): Result<String> {
         if (hasFocusedImeField) {
-            val len = lastFieldValue.length
+            val len = maxOf(lastFieldValue.length, knownTextLengthHint)
             val res = sendControlFrame(
                 buildRemoteImeBatchEdit(
                     imeCounter = lastImeCounter,
@@ -624,20 +635,22 @@ class AndroidTvV2Client(
             )
             return if (res.isSuccess) {
                 lastFieldValue = ""
-                Result.success("Cleared focused TV text field via IME.")
+                lastKeyInjectedCount = 0
+                Result.success("Cleared TV search box")
             } else {
                 Result.failure(res.exceptionOrNull()!!)
             }
         }
-        // Safe bounded fallback: send 10 DEL presses with pacing
+        val deleteCount = computeClearBackspaceCount(lastKeyInjectedCount, knownTextLengthHint)
         return try {
             withContext(Dispatchers.IO) {
-                repeat(10) {
+                repeat(deleteCount) {
                     sendControlRaw(buildRemoteKeyInject(TvKeyCode.DEL.keyCode, DIRECTION_SHORT))
-                    kotlinx.coroutines.delay(35L)
+                    kotlinx.coroutines.delay(25L)
                 }
             }
-            Result.success("Sent 10 Backspace keys (no active TV IME field detected).")
+            lastKeyInjectedCount = 0
+            Result.success("Cleared TV box ($deleteCount backspaces)")
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -661,6 +674,7 @@ class AndroidTvV2Client(
                 sendControlRaw(buildRemoteKeyInject(code, DIRECTION_SHORT))
                 kotlinx.coroutines.delay(45L)
             }
+            lastKeyInjectedCount = maxOf(lastKeyInjectedCount, plan.keyCodes.size)
             Result.success(
                 TextDeliveryResult(
                     method = "Key Injection fallback",
@@ -727,6 +741,7 @@ class AndroidTvV2Client(
         lastImeCounter = 0L
         lastFieldCounter = 0L
         imeShowRequestCount = 0
+        lastKeyInjectedCount = 0
         lastFieldValue = ""
         lastAppPackage = ""
         lastAppLabel = ""
@@ -821,6 +836,19 @@ class AndroidTvV2Client(
         private const val RM_START = 40
         private const val RM_SET_VOLUME_LEVEL = 50
         private const val RM_APP_LINK_LAUNCH_REQUEST = 90
+
+        internal fun isImeOrSearchOverlay(packageName: String): Boolean {
+            val lower = packageName.lowercase()
+            return lower.contains("katniss") ||
+                lower.contains("inputmethod") ||
+                lower.contains("gboard") ||
+                lower.contains("keyboard") ||
+                lower.contains("tv.remote") ||
+                lower.endsWith(".ime")
+        }
+
+        internal fun computeClearBackspaceCount(lastKeyCount: Int, knownTextLengthHint: Int): Int =
+            maxOf(lastKeyCount, knownTextLengthHint, 12).coerceIn(12, 40)
 
         internal fun parseTvConfigureInfo(cfg: Map<Int, List<ProtobufLite.FieldValue>>): TvSystemInfo {
             val features = ProtobufLite.getVarint(cfg, 1)

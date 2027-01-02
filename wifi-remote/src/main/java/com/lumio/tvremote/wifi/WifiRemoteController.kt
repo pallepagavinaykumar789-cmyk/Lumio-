@@ -354,7 +354,8 @@ class WifiRemoteController(context: Context) {
     suspend fun sendTextViaKeyFallback(text: String): Result<AndroidTvV2Client.TextDeliveryResult> =
         v2Client.sendTextViaKeyFallback(text)
 
-    suspend fun clearFocusedText(): Result<String> = v2Client.clearFocusedText()
+    suspend fun clearFocusedText(knownTextLengthHint: Int = 0): Result<String> =
+        v2Client.clearFocusedText(knownTextLengthHint)
 
     fun isImeFieldFocused(): Boolean = v2Client.isImeFieldFocused()
     fun hasImeCounter(): Boolean = v2Client.hasImeCounter()

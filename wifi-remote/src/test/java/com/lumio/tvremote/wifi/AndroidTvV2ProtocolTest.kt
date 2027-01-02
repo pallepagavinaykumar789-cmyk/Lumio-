@@ -142,4 +142,21 @@ class AndroidTvV2ProtocolTest {
         assertEquals(false, info.supportsVoice)
         assertEquals("KEY", info.featureSummary())
     }
+
+    @Test
+    fun imeOverlayDetection_keepsFocusForSearchAndKeyboardOverlays() {
+        assertTrue(AndroidTvV2Client.isImeOrSearchOverlay("com.google.android.katniss"))
+        assertTrue(AndroidTvV2Client.isImeOrSearchOverlay("com.google.android.inputmethod.latin"))
+        assertTrue(AndroidTvV2Client.isImeOrSearchOverlay("com.google.android.tv.remote.service"))
+        assertEquals(false, AndroidTvV2Client.isImeOrSearchOverlay("com.netflix.ninja"))
+        assertEquals(false, AndroidTvV2Client.isImeOrSearchOverlay("com.google.android.youtube.tv"))
+    }
+
+    @Test
+    fun clearBackspaceCount_matchesTypedLengthAndBoundsSafely() {
+        assertEquals(12, AndroidTvV2Client.computeClearBackspaceCount(0, 0))
+        assertEquals(20, AndroidTvV2Client.computeClearBackspaceCount(20, 5))
+        assertEquals(24, AndroidTvV2Client.computeClearBackspaceCount(4, 24))
+        assertEquals(40, AndroidTvV2Client.computeClearBackspaceCount(80, 10))
+    }
 }
