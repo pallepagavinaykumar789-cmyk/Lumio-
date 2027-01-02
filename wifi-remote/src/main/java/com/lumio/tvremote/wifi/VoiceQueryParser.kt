@@ -14,8 +14,24 @@ object VoiceQueryParser {
         data class GeneralSearch(val query: String) : ParsedQuery()
     }
 
+    /**
+     * Converts unwanted URL-style word separators ("cat+videos", "news+channel", "cat%20videos")
+     * back into clean human-readable spaces, removes repeated/leading/trailing whitespace,
+     * and preserves legitimate punctuation and trailing/repeated plus symbols ("C++", "Disney+", "2+2").
+     */
+    fun formatDisplayQuery(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return raw
+            .replace(Regex("(?i)%20"), " ")
+            .replace(WORD_PLUS_SEPARATOR, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private val WORD_PLUS_SEPARATOR = Regex("(?<=[A-Za-z])\\+(?=[A-Za-z0-9])|(?<=[0-9])\\+(?=[A-Za-z])")
+
     fun parse(rawSpeech: String): ParsedQuery {
-        val original = rawSpeech.trim().replace(Regex("\\s+"), " ")
+        val original = formatDisplayQuery(rawSpeech)
         val lower = original.lowercase()
 
         val isYouTube = lower.contains("youtube") || lower.contains("you tube")
@@ -40,7 +56,8 @@ object VoiceQueryParser {
     }
 
     fun buildYouTubeSearchUri(query: String): String {
-        val encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8.name())
+        val clean = formatDisplayQuery(query)
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name()).replace("+", "%20")
         return "https://www.youtube.com/results?search_query=$encoded"
     }
 }

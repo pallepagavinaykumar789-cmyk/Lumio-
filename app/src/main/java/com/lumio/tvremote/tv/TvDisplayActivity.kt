@@ -1,6 +1,8 @@
 package com.lumio.tvremote.tv
 
 import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,6 +19,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -171,7 +174,9 @@ class TvDisplayActivity : Activity() {
             val requestLine = reader.readLine() ?: return
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0).orEmpty()
-            val path = parts.getOrNull(1).orEmpty()
+            val rawTarget = parts.getOrNull(1).orEmpty()
+            val path = rawTarget.substringBefore('?')
+            val queryString = rawTarget.substringAfter('?', missingDelimiterValue = "")
 
             var contentLength = 0
             while (true) {
@@ -187,15 +192,23 @@ class TvDisplayActivity : Activity() {
                 return
             }
 
+            if (method == "GET" && path == "/app/check") {
+                val pkg = extractQueryParam(queryString, "package").trim()
+                handleAppCheck(s, pkg)
+                return
+            }
+
+            if (method == "POST" && path == "/app/launch") {
+                val rawBody = readRequestBody(reader, contentLength)
+                val pkg = runCatching {
+                    JSONObject(rawBody).optString("package", "").trim()
+                }.getOrDefault("")
+                handleAppLaunch(s, pkg)
+                return
+            }
+
             if (method == "POST" && path == "/display") {
-                val buf = CharArray(contentLength.coerceIn(0, 65536))
-                var total = 0
-                while (total < buf.size) {
-                    val read = reader.read(buf, total, buf.size - total)
-                    if (read <= 0) break
-                    total += read
-                }
-                val rawBody = String(buf, 0, total)
+                val rawBody = readRequestBody(reader, contentLength)
                 try {
                     val json = JSONObject(rawBody)
                     runOnUiThread { renderPayload(json) }
@@ -207,6 +220,128 @@ class TvDisplayActivity : Activity() {
             }
 
             sendResponse(s, 404, """{"ok":false}""")
+        }
+    }
+
+    private fun readRequestBody(reader: BufferedReader, contentLength: Int): String {
+        val buf = CharArray(contentLength.coerceIn(0, 65536))
+        var total = 0
+        while (total < buf.size) {
+            val read = reader.read(buf, total, buf.size - total)
+            if (read <= 0) break
+            total += read
+        }
+        return String(buf, 0, total)
+    }
+
+    private fun extractQueryParam(queryString: String, key: String): String {
+        if (queryString.isBlank()) return ""
+        return queryString.split('&').firstNotNullOfOrNull { pair ->
+            val eq = pair.indexOf('=')
+            if (eq <= 0) return@firstNotNullOfOrNull null
+            val k = pair.substring(0, eq)
+            if (k != key) return@firstNotNullOfOrNull null
+            runCatching { URLDecoder.decode(pair.substring(eq + 1), Charsets.UTF_8.name()) }.getOrNull()
+        }.orEmpty()
+    }
+
+    private fun isValidPackageName(pkg: String): Boolean =
+        com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(pkg)
+
+    private fun resolveLaunchIntent(pkg: String): Intent? =
+        packageManager.getLeanbackLaunchIntentForPackage(pkg)
+            ?: packageManager.getLaunchIntentForPackage(pkg)
+
+    private fun handleAppCheck(socket: Socket, pkg: String) {
+        if (!isValidPackageName(pkg)) {
+            val err = JSONObject()
+                .put("ok", false)
+                .put("error", "Invalid package identifier.")
+            sendResponse(socket, 400, err.toString())
+            return
+        }
+        val (installed, enabled, launchable) = try {
+            val info = packageManager.getApplicationInfo(pkg, 0)
+            val intent = resolveLaunchIntent(pkg)
+            Triple(true, info.enabled, info.enabled && intent != null)
+        } catch (_: PackageManager.NameNotFoundException) {
+            Triple(false, false, false)
+        } catch (_: Exception) {
+            Triple(false, false, false)
+        }
+        val json = JSONObject()
+            .put("ok", true)
+            .put("package", pkg)
+            .put("installed", installed)
+            .put("enabled", enabled)
+            .put("launchable", launchable)
+        sendResponse(socket, 200, json.toString())
+    }
+
+    private fun handleAppLaunch(socket: Socket, pkg: String) {
+        if (!isValidPackageName(pkg)) {
+            val err = JSONObject()
+                .put("ok", false)
+                .put("installed", false)
+                .put("launched", false)
+                .put("error", "Invalid package identifier.")
+            sendResponse(socket, 400, err.toString())
+            return
+        }
+        val info = try {
+            packageManager.getApplicationInfo(pkg, 0)
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+        if (info == null) {
+            val json = JSONObject()
+                .put("ok", false)
+                .put("package", pkg)
+                .put("installed", false)
+                .put("launched", false)
+                .put("error", "App ($pkg) is not installed on this TV.")
+            sendResponse(socket, 404, json.toString())
+            return
+        }
+        if (!info.enabled) {
+            val json = JSONObject()
+                .put("ok", false)
+                .put("package", pkg)
+                .put("installed", true)
+                .put("launched", false)
+                .put("error", "App ($pkg) is installed on this TV but currently disabled.")
+            sendResponse(socket, 404, json.toString())
+            return
+        }
+        val launchIntent = resolveLaunchIntent(pkg)
+        if (launchIntent == null) {
+            val json = JSONObject()
+                .put("ok", false)
+                .put("package", pkg)
+                .put("installed", true)
+                .put("launched", false)
+                .put("error", "App ($pkg) is installed on this TV but has no TV launch intent.")
+            sendResponse(socket, 404, json.toString())
+            return
+        }
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(launchIntent)
+            val json = JSONObject()
+                .put("ok", true)
+                .put("package", pkg)
+                .put("installed", true)
+                .put("launched", true)
+                .put("message", "Launched $pkg on TV.")
+            sendResponse(socket, 200, json.toString())
+        } catch (e: Exception) {
+            val json = JSONObject()
+                .put("ok", false)
+                .put("package", pkg)
+                .put("installed", true)
+                .put("launched", false)
+                .put("error", "Failed to launch $pkg on TV: ${e.message ?: "launch error"}")
+            sendResponse(socket, 500, json.toString())
         }
     }
 
@@ -281,7 +416,12 @@ class TvDisplayActivity : Activity() {
     }
 
     private fun sendResponse(socket: Socket, code: Int, body: String) {
-        val statusText = if (code == 200) "OK" else "Error"
+        val statusText = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            404 -> "Not Found"
+            else -> "Internal Server Error"
+        }
         val bytes = body.toByteArray(Charsets.UTF_8)
         val headers = "HTTP/1.1 $code $statusText\r\n" +
             "Content-Type: application/json; charset=UTF-8\r\n" +

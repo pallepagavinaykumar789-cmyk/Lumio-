@@ -41,9 +41,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class TvConnectionStatus(val label: String) {
-    ONLINE("Online"),
-    CONNECTING("Connecting"),
-    OFFLINE("Offline"),
+    ONLINE("ONLINE"),
+    CONNECTING("RECONNECTING"),
+    OFFLINE("OFFLINE"),
+}
+
+enum class TldrInstallStatus {
+    UNKNOWN,
+    INSTALLED_COMPANION,
+    DISABLED_OR_NOT_LAUNCHABLE,
+    DETECTED_BY_TV,
+    NOT_INSTALLED,
+    COMPANION_UNREACHABLE,
 }
 
 class LumioRemoteViewModel(application: Application) : AndroidViewModel(application) {
@@ -62,16 +71,45 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val _hapticStrength = MutableStateFlow(loadHapticStrength())
     val hapticStrength: StateFlow<HapticStrength> = _hapticStrength.asStateFlow()
 
+    private var seenTvPackages: Set<String> =
+        prefs.getStringSet("seen_tv_packages", emptySet())?.toSet() ?: emptySet()
+
+    private val _seenTvPackages = MutableStateFlow(seenTvPackages.sorted())
+    val seenTvPackagesFlow: StateFlow<List<String>> = _seenTvPackages.asStateFlow()
+
     private val _tldrPackageName = MutableStateFlow(
         prefs.getString("tldr_package_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_TLDR_PACKAGE,
     )
     val tldrPackageName: StateFlow<String> = _tldrPackageName.asStateFlow()
+
+    private val _tldrPackageVerified = MutableStateFlow(
+        prefs.getBoolean("tldr_package_verified", false),
+    )
+    val tldrPackageVerified: StateFlow<Boolean> = _tldrPackageVerified.asStateFlow()
+
+    private val _tldrInstallStatus = MutableStateFlow(
+        if (seenTvPackages.any { it.equals(_tldrPackageName.value.trim(), ignoreCase = true) }) {
+            TldrInstallStatus.DETECTED_BY_TV
+        } else {
+            TldrInstallStatus.UNKNOWN
+        },
+    )
+    val tldrInstallStatus: StateFlow<TldrInstallStatus> = _tldrInstallStatus.asStateFlow()
+
+    private val _tldrChecking = MutableStateFlow(false)
+    val tldrChecking: StateFlow<Boolean> = _tldrChecking.asStateFlow()
+
+    private val _tldrStatusMessage = MutableStateFlow<String?>(null)
+    val tldrStatusMessage: StateFlow<String?> = _tldrStatusMessage.asStateFlow()
 
     private val _voiceListening = MutableStateFlow(false)
     val voiceListening: StateFlow<Boolean> = _voiceListening.asStateFlow()
 
     private val _voicePartialText = MutableStateFlow("")
     val voicePartialText: StateFlow<String> = _voicePartialText.asStateFlow()
+
+    private val _searchFieldText = MutableStateFlow("")
+    val searchFieldText: StateFlow<String> = _searchFieldText.asStateFlow()
 
     private val _pendingVoiceQuery = MutableStateFlow<String?>(null)
     val pendingVoiceQuery: StateFlow<String?> = _pendingVoiceQuery.asStateFlow()
@@ -106,12 +144,15 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     val lastProbe: StateFlow<TvEndpointProbe?> = wifiController.lastProbe
     val controlConnected: StateFlow<Boolean> = wifiController.controlConnected
     val controlReady: StateFlow<Boolean> = wifiController.controlReady
+    val credentialRejected: StateFlow<Boolean> = wifiController.credentialRejected
     val pairedHost: StateFlow<String> = wifiController.pairedHost
     val pairedName: StateFlow<String> = wifiController.pairedName
     val lastProtocolEvent: StateFlow<String?> = wifiController.lastProtocolEvent
     val currentAppPackage: StateFlow<String?> = wifiController.currentAppPackage
     val volumeState: StateFlow<AndroidTvV2Client.VolumeState?> = wifiController.volumeState
     val imeState: StateFlow<AndroidTvV2Client.ImeState> = wifiController.imeState
+    val tvSystemInfo: StateFlow<AndroidTvV2Client.TvSystemInfo> = wifiController.tvSystemInfo
+    val tvVoiceSupported: StateFlow<Boolean> = wifiController.tvVoiceSupported
 
     private var reconnectJob: Job? = null
     private var assistantJob: Job? = null
@@ -120,6 +161,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private val autoPairAttemptedHosts = mutableSetOf<String>()
     private var lastAssistantQuery: String = ""
     private var lastAssistantQueryAtMs: Long = 0L
+    private var lastShortcutAttemptLabel: String = ""
+    private var lastShortcutAttemptAtMs: Long = 0L
+    private var lastLiveSyncedText: String = ""
     private var pendingLocalWeatherQuery: VoiceAssistantRouter.AssistantIntent.WeatherQuery? = null
     @Volatile private var activeTvVoiceSessionId: Int = -1
 
@@ -181,17 +225,27 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 _assistantState.update {
                     it.copy(
                         phase = VoiceAssistantPhase.LISTENING,
-                        statusOverride = "Listening (Phone Mic → TV)…",
+                        statusOverride = if (controlReady.value) {
+                            "Listening — speak command for TV…"
+                        } else {
+                            "Listening (TV offline — won't send to TV)…"
+                        },
                         errorText = null,
                         showPhoneMicFallback = false,
                     )
                 }
             }
         },
+        onRmsChanged = { rms ->
+            if (_assistantState.value.visible && activeTvVoiceSessionId < 0) {
+                _assistantState.update { it.copy(audioLevel = rms) }
+            }
+        },
         onPartialText = { partial ->
-            _voicePartialText.value = partial
+            val cleanPartial = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(partial)
+            _voicePartialText.value = cleanPartial
             if (_assistantState.value.visible && _assistantState.value.phase == VoiceAssistantPhase.LISTENING) {
-                _assistantState.update { it.copy(transcript = partial) }
+                _assistantState.update { it.copy(transcript = cleanPartial) }
             }
         },
         onFinalText = { spoken -> handleRecognizedVoiceQuery(spoken) },
@@ -233,8 +287,19 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             }
         }
         wifiController.setRemoteErrorListener { detail ->
-            _remoteFeedback.value = detail
-            healthMonitor.recordCommandFailure("Wi-Fi V2", detail)
+            val now = System.currentTimeMillis()
+            val friendly = if (lastShortcutAttemptLabel.startsWith("TLDR", ignoreCase = true) &&
+                (now - lastShortcutAttemptAtMs) <= 4_000L
+            ) {
+                val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                val msg = "TLDR ($pkg) failed to launch via Remote V2. Open 'Lumio TV Display' on your TV to verify install status & launch directly, or confirm the package name in Apps."
+                _tldrStatusMessage.value = msg
+                msg
+            } else {
+                detail
+            }
+            _remoteFeedback.value = friendly
+            healthMonitor.recordCommandFailure("Wi-Fi V2", friendly)
         }
         wifiController.setVoiceSessionListeners(
             onBegin = { sessionId ->
@@ -259,6 +324,31 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 }
             },
         )
+
+        // Track packages genuinely reported by the TV over Remote V2 (field 20).
+        viewModelScope.launch {
+            wifiController.currentAppPackage.collect { pkg ->
+                val clean = pkg?.trim().orEmpty()
+                if (clean.isNotEmpty() && com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(clean)) {
+                    if (seenTvPackages.none { it.equals(clean, ignoreCase = true) }) {
+                        val updated = seenTvPackages + clean
+                        seenTvPackages = updated
+                        _seenTvPackages.value = updated.sorted()
+                        prefs.edit().putStringSet("seen_tv_packages", updated).apply()
+                    }
+                    val target = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+                    if (clean.equals(target, ignoreCase = true) &&
+                        _tldrInstallStatus.value != TldrInstallStatus.INSTALLED_COMPANION
+                    ) {
+                        _tldrInstallStatus.value = TldrInstallStatus.DETECTED_BY_TV
+                        if (!_tldrPackageVerified.value) {
+                            _tldrPackageVerified.value = true
+                            prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                        }
+                    }
+                }
+            }
+        }
 
         // Keep TvConnectionStatus strictly honest based on controlReady (authenticated V2 session).
         viewModelScope.launch {
@@ -366,8 +456,22 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             _remoteFeedback.value = "Offline — connect to Wi-Fi"
             return
         }
-        if (controlReady.value) {
+        if (controlReady.value && wifiController.isControlHealthy()) {
             _connectionStatus.value = TvConnectionStatus.ONLINE
+            return
+        }
+        if (controlReady.value && !wifiController.isControlHealthy()) {
+            healthMonitor.addLog(
+                DiagnosticSeverity.WARN,
+                "AutoReconnect",
+                "Control socket went silent during sleep/lock",
+                "Closing stale socket and reconnecting with saved pairing",
+            )
+            wifiController.disconnectStaleControl()
+        }
+        if (credentialRejected.value) {
+            _connectionStatus.value = TvConnectionStatus.OFFLINE
+            _remoteFeedback.value = "Pairing credentials rejected. Re-pair in Wi-Fi Settings."
             return
         }
         if (wifiController.hasSavedPairing()) {
@@ -436,10 +540,10 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         connectionManager.updateWifiAvailability(wifiConnected)
 
         when {
-            controlReady.value ->
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Online")
+            controlReady.value && wifiController.isControlHealthy() ->
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "ONLINE")
             controlConnected.value || _isReconnecting.value ->
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting…")
             wifiController.hasSavedPairing() ->
                 healthMonitor.updateTvConnectionHealth(HealthIndicator.GREY, "Offline — saved pairing kept")
             else ->
@@ -449,16 +553,18 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun scheduleQuietReconnect() {
-        if (!wifiController.hasSavedPairing() || controlReady.value) return
+        if (!wifiController.hasSavedPairing() || credentialRejected.value) return
+        if (controlReady.value && wifiController.isControlHealthy()) return
         if (reconnectJob?.isActive == true) return
 
         reconnectJob = viewModelScope.launch {
             _isReconnecting.value = true
             _connectionStatus.value = TvConnectionStatus.CONNECTING
-            _remoteFeedback.value = "Connecting…"
-            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
+            _remoteFeedback.value = "Reconnecting…"
+            healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Reconnecting…")
 
-            val delaysMs = listOf(0L, 2_000L, 4_000L, 8_000L, 15_000L, 30_000L)
+            // Bounded exponential backoff (never loops forever or wipes saved credentials).
+            val delaysMs = listOf(0L, 1_500L, 3_000L, 6_000L, 12_000L, 20_000L)
             for ((index, waitMs) in delaysMs.withIndex()) {
                 if (!isAppInForeground || controlReady.value || !wifiController.hasSavedPairing()) break
                 if (waitMs > 0L) delay(waitMs)
@@ -480,30 +586,52 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 if (result.isSuccess) {
-                    // Wait briefly for the V2 protocol handshake (RM_SET_ACTIVE/RM_START) to mark controlReady = true.
-                    repeat(10) {
+                    // Wait for the V2 protocol handshake (RM_SET_ACTIVE/RM_START) to mark controlReady = true.
+                    repeat(25) {
                         if (controlReady.value) return@repeat
-                        delay(150L)
+                        delay(100L)
                     }
-                    _isReconnecting.value = false
                     if (controlReady.value) {
+                        _isReconnecting.value = false
                         _connectionStatus.value = TvConnectionStatus.ONLINE
                         _remoteFeedback.value = "Connected"
                         _wifiFeedback.value = "Connected — remote commands active."
-                        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Online")
+                        healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "ONLINE")
                         healthMonitor.addLog(
                             DiagnosticSeverity.INFO,
                             "AutoReconnect",
                             "Reconnected silently on attempt ${index + 1}",
                             "Restored control session without re-pairing",
                         )
+                        return@launch
                     } else {
-                        _remoteFeedback.value = "Connecting…"
+                        healthMonitor.addLog(
+                            DiagnosticSeverity.WARN,
+                            "AutoReconnect",
+                            "Attempt ${index + 1}/${delaysMs.size} opened TLS but TV handshake timed out",
+                            "Retrying quietly with saved pairing",
+                        )
+                        continue
                     }
+                }
+
+                val err = result.exceptionOrNull()
+                if (WifiRemoteController.isCredentialRejection(err)) {
+                    _isReconnecting.value = false
+                    _connectionStatus.value = TvConnectionStatus.OFFLINE
+                    _remoteFeedback.value = "Pairing credentials rejected. Re-pair in Wi-Fi Settings."
+                    _wifiFeedback.value = "TV rejected saved certificate (factory reset or revoked). Re-pair once."
+                    healthMonitor.updateTvConnectionHealth(HealthIndicator.RED, "Re-pair required")
+                    healthMonitor.addLog(
+                        DiagnosticSeverity.ERROR,
+                        "AutoReconnect",
+                        "TV rejected saved credentials: ${err?.message ?: "certificate mismatch"}",
+                        "Stopped auto-retry; requested user re-pairing",
+                    )
                     return@launch
                 }
 
-                val errMsg = result.exceptionOrNull()?.message ?: "Unable to reach TV"
+                val errMsg = err?.message ?: "Unable to reach TV"
                 healthMonitor.addLog(
                     DiagnosticSeverity.WARN,
                     "AutoReconnect",
@@ -530,9 +658,11 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             CommandGuard.GuardDecision.Allow -> Unit
         }
 
-        if (!controlConnected.value) {
-            if (wifiController.hasSavedPairing()) {
-                _remoteFeedback.value = "Connecting…"
+        if (!controlReady.value) {
+            if (credentialRejected.value) {
+                _remoteFeedback.value = "Re-pair required in Wi-Fi Settings."
+            } else if (wifiController.hasSavedPairing()) {
+                _remoteFeedback.value = "Reconnecting…"
                 ensureAutoConnect()
             } else {
                 _remoteFeedback.value = "Offline — waiting for Lumio TV."
@@ -546,9 +676,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             RemoteAction.SHORTCUT_YOUTUBE -> launchWifiAppLink("https://www.youtube.com", "YouTube")
             RemoteAction.SHORTCUT_PRIME -> launchWifiAppLink("https://www.primevideo.com", "Prime Video")
             RemoteAction.SHORTCUT_TLDR -> {
-                val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
-                val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
-                launchWifiAppLink(link, "TLDR ($pkg)")
+                viewModelScope.launch {
+                    performTldrLaunchOnTv()
+                }
             }
             RemoteAction.VOICE_SEARCH -> sendWifiKey(action, TvKeyCode.SEARCH)
             else -> {
@@ -556,6 +686,211 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 if (key != null) sendWifiKey(action, key)
             }
         }
+    }
+
+    /**
+     * Checks whether the configured TLDR package is genuinely installed, enabled, and launchable
+     * on the connected Lumio Vision 9 TV using the integrated Lumio TV Display companion.
+     * Never guesses installation status when the TV Display companion is offline.
+     */
+    fun checkTldrInstalledOnTv() {
+        val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+        val host = pairedHost.value.trim()
+        if (!controlReady.value || host.isBlank()) {
+            val msg = "Connect to your Lumio Vision 9 TV first to check whether TLDR ($pkg) is installed."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return
+        }
+        if (!com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(pkg)) {
+            val msg = "Custom URI '$pkg' cannot be queried via PackageManager. Use '$DEFAULT_TLDR_PACKAGE' for exact TV detection."
+            _tldrInstallStatus.value = TldrInstallStatus.UNKNOWN
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return
+        }
+        if (_tldrChecking.value) return
+        viewModelScope.launch {
+            _tldrChecking.value = true
+            _tldrStatusMessage.value = "Checking $pkg on your Lumio Vision 9 TV…"
+            val res = com.lumio.tvremote.wifi.TvCompanionClient.checkAppInstalled(
+                host = host,
+                packageName = pkg,
+                wifiNetwork = wifiController.getActiveWifiNetwork(),
+            )
+            _tldrChecking.value = false
+            res.onSuccess { info ->
+                when {
+                    info.installed && info.enabled && info.launchable -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.INSTALLED_COMPANION
+                        if (!_tldrPackageVerified.value) {
+                            _tldrPackageVerified.value = true
+                            prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                        }
+                        val msg = "Verified on TV: TLDR ($pkg) is installed and ready to launch."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                        healthMonitor.addLog(DiagnosticSeverity.INFO, "TLDR", msg, "Verified via Lumio TV Display")
+                    }
+                    info.installed && !info.enabled -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                        val msg = "TLDR ($pkg) is installed on your Lumio Vision 9 TV, but it is currently disabled."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                    }
+                    info.installed -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                        val msg = "TLDR ($pkg) is installed on your TV, but has no launchable TV activity."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                    }
+                    else -> {
+                        _tldrInstallStatus.value = TldrInstallStatus.NOT_INSTALLED
+                        val msg = "TLDR ($pkg) is not installed on your Lumio Vision 9 TV."
+                        _tldrStatusMessage.value = msg
+                        _remoteFeedback.value = msg
+                        healthMonitor.addLog(DiagnosticSeverity.WARN, "TLDR", msg, "Verified via Lumio TV Display")
+                    }
+                }
+            }.onFailure {
+                val seen = seenTvPackages.any { it.equals(pkg, ignoreCase = true) }
+                _tldrInstallStatus.value = if (seen) {
+                    TldrInstallStatus.DETECTED_BY_TV
+                } else {
+                    TldrInstallStatus.COMPANION_UNREACHABLE
+                }
+                val msg = if (seen) {
+                    "TLDR ($pkg) was previously reported by your TV. Open 'Lumio TV Display' on the TV for live PackageManager check."
+                } else {
+                    "Cannot verify install status via Remote V2 alone. Open 'Lumio TV Display' on your Lumio Vision 9 TV once, then tap Check on TV."
+                }
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = msg
+            }
+        }
+    }
+
+    /**
+     * Launches TLDR strictly on the connected Lumio Vision 9 TV (never on the phone).
+     * Prefers direct TV-side Android PackageManager launch (Leanback intent preferred)
+     * via Lumio TV Display; falls back to Remote V2 app-link only if port 8787 is unreachable.
+     */
+    private suspend fun performTldrLaunchOnTv(): Result<String> {
+        val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
+        val host = pairedHost.value.trim()
+        if (!controlReady.value || host.isBlank()) {
+            val msg = "Your Lumio TV is offline — could not launch TLDR."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            if (wifiController.hasSavedPairing()) ensureAutoConnect()
+            return Result.failure(IllegalStateException(msg))
+        }
+
+        lastShortcutAttemptLabel = "TLDR ($pkg)"
+        lastShortcutAttemptAtMs = System.currentTimeMillis()
+
+        // Custom URI override (e.g. scheme://...) goes directly via Remote V2 to the TV.
+        if (pkg.contains("://")) {
+            val res = try {
+                wifiController.launchAppLink(pkg)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            return res.fold(
+                onSuccess = {
+                    val msg = "Sent custom TLDR link ($pkg) to Lumio TV via Remote V2."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordSuccessfulCommand("App Link: TLDR ($pkg)")
+                    Result.success(msg)
+                },
+                onFailure = { err ->
+                    val msg = "Failed to launch TLDR ($pkg): ${err.message ?: "Socket error"}"
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+                    Result.failure(err)
+                },
+            )
+        }
+
+        if (!com.lumio.tvremote.wifi.TvCompanionClient.isValidPackageName(pkg)) {
+            val msg = "Invalid TLDR package name: '$pkg'. Reset to '$DEFAULT_TLDR_PACKAGE' in Apps."
+            _tldrStatusMessage.value = msg
+            _remoteFeedback.value = msg
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
+        // 1) Preferred: direct TV-side launch via official Leanback/standard launch intent on TV.
+        val companionRes = com.lumio.tvremote.wifi.TvCompanionClient.launchAppOnTv(
+            host = host,
+            packageName = pkg,
+            wifiNetwork = wifiController.getActiveWifiNetwork(),
+        )
+        if (companionRes.isSuccess) {
+            val launch = companionRes.getOrThrow()
+            return when {
+                launch.launched -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.INSTALLED_COMPANION
+                    if (!_tldrPackageVerified.value) {
+                        _tldrPackageVerified.value = true
+                        prefs.edit().putBoolean("tldr_package_verified", true).apply()
+                    }
+                    val msg = "Launched TLDR ($pkg) directly on Lumio Vision 9."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordSuccessfulCommand("TV Launch: TLDR ($pkg)")
+                    Result.success(msg)
+                }
+                !launch.installed -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.NOT_INSTALLED
+                    val msg = "TLDR ($pkg) is not installed on your Lumio Vision 9 TV."
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("TLDR Launch", msg)
+                    Result.failure(IllegalStateException(msg))
+                }
+                else -> {
+                    _tldrInstallStatus.value = TldrInstallStatus.DISABLED_OR_NOT_LAUNCHABLE
+                    val msg = launch.message.ifBlank {
+                        "TLDR ($pkg) is installed on your TV but disabled or has no TV launch intent."
+                    }
+                    _tldrStatusMessage.value = msg
+                    _remoteFeedback.value = msg
+                    healthMonitor.recordCommandFailure("TLDR Launch", msg)
+                    Result.failure(IllegalStateException(msg))
+                }
+            }
+        }
+
+        // 2) Fallback when Lumio TV Display companion on port 8787 is not running:
+        //    send market://launch?id=<pkg> strictly to the TV over Remote V2 (never opens on phone).
+        val seen = seenTvPackages.any { it.equals(pkg, ignoreCase = true) }
+        if (!seen) {
+            _tldrInstallStatus.value = TldrInstallStatus.COMPANION_UNREACHABLE
+        }
+        val link = "market://launch?id=$pkg"
+        val v2Res = try {
+            wifiController.launchAppLink(link)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        return v2Res.fold(
+            onSuccess = {
+                val msg = "Sent TLDR ($pkg) request to TV via Remote V2, but Google TV Play Store may block market:// links. Open 'Lumio TV Display' on your TV for reliable direct launch & install check."
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = "Sent TLDR ($pkg) request to TV"
+                healthMonitor.recordSuccessfulCommand("App Link: TLDR ($pkg)")
+                Result.success(msg)
+            },
+            onFailure = { err ->
+                val msg = "Failed to launch TLDR ($pkg): ${err.message ?: "Socket error"}"
+                _tldrStatusMessage.value = msg
+                _remoteFeedback.value = msg
+                healthMonitor.recordCommandFailure("Wi-Fi V2", msg)
+                Result.failure(err)
+            },
+        )
     }
 
     private fun sendWifiKey(action: RemoteAction, keyCode: TvKeyCode) {
@@ -573,10 +908,16 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun launchWifiAppLink(link: String, label: String) {
+        lastShortcutAttemptLabel = label
+        lastShortcutAttemptAtMs = System.currentTimeMillis()
         viewModelScope.launch {
             val result = try { wifiController.launchAppLink(link) } catch (e: Exception) { Result.failure(e) }
             result.onSuccess {
-                _remoteFeedback.value = "Sent $label launch link to TV"
+                _remoteFeedback.value = if (label.startsWith("TLDR", ignoreCase = true)) {
+                    "Sent TLDR launch command ($link) — if TV doesn't open TLDR, capture its package in Apps."
+                } else {
+                    "Sent $label launch link to TV"
+                }
                 healthMonitor.recordSuccessfulCommand("App Link: $label")
             }.onFailure { err ->
                 val msg = "Failed to launch $label: ${err.message ?: "Socket error"}"
@@ -586,54 +927,101 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun updateSearchFieldText(value: String) {
+        _searchFieldText.value = value
+    }
+
+    /**
+     * Live-syncs text edits to an active TV IME field using full-range replacement
+     * so typing, spaces, backspace, punctuation, and Unicode/Telugu never duplicate.
+     */
+    fun syncLiveTextToTv(text: String) {
+        if (!controlReady.value || !wifiController.isImeFieldFocused()) return
+        val formatted = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(text)
+        if (formatted == lastLiveSyncedText) return
+        viewModelScope.launch {
+            val result = wifiController.sendText(formatted, replaceExisting = true)
+            result.onSuccess {
+                lastLiveSyncedText = formatted
+                _remoteFeedback.value = "Live-synced to TV IME: \"$formatted\""
+            }.onFailure { err ->
+                healthMonitor.addLog(
+                    DiagnosticSeverity.WARN,
+                    "LiveKeyboard",
+                    err.message ?: "Live sync skipped",
+                    "Will retry on next edit or Send",
+                )
+            }
+        }
+    }
+
     fun sendTextToTv(
         text: String,
         submitEnter: Boolean = false,
         useKeyFallbackOnly: Boolean = false,
+        onSubmitted: (Boolean) -> Unit = {},
     ) {
-        if (!controlConnected.value) {
+        if (!controlReady.value) {
             _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            onSubmitted(false)
             return
         }
-        val payload = text
+        val payload = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(text)
         if (payload.isEmpty()) {
             _remoteFeedback.value = "Type some text first."
+            onSubmitted(false)
             return
         }
+        _searchFieldText.value = payload
         viewModelScope.launch {
-            val result = if (!useKeyFallbackOnly && wifiController.isImeFieldFocused()) {
-                wifiController.sendText(payload, replaceExisting = false)
-            } else {
-                wifiController.sendTextViaKeyFallback(payload)
+            val usingIme = !useKeyFallbackOnly && wifiController.isImeFieldFocused()
+            val alreadySynced = usingIme && payload == lastLiveSyncedText && submitEnter
+            val result = when {
+                alreadySynced -> Result.success(
+                    com.lumio.tvremote.wifi.AndroidTvV2Client.TextDeliveryResult(
+                        method = "TV IME (already synced)",
+                        sentCharacters = 0,
+                    ),
+                )
+                usingIme -> wifiController.sendText(payload, replaceExisting = true)
+                else -> wifiController.sendTextViaKeyFallback(payload)
             }
 
             result.onSuccess { delivery ->
+                if (usingIme) {
+                    lastLiveSyncedText = payload
+                }
                 val unsupportedNote = if (delivery.unsupportedChars.isNotEmpty()) {
                     " (unsupported chars skipped: ${delivery.unsupportedChars.joinToString("")})"
                 } else ""
                 _remoteFeedback.value =
-                    "Sent ${delivery.sentCharacters} char(s) via ${delivery.method}$unsupportedNote"
+                    "Sent \"$payload\" (${delivery.sentCharacters} char(s) via ${delivery.method})$unsupportedNote"
                 healthMonitor.recordSuccessfulCommand("${delivery.method}: ${delivery.sentCharacters} chars")
                 if (submitEnter) {
                     delay(120L)
                     wifiController.sendKey(TvKeyCode.ENTER)
+                    lastLiveSyncedText = ""
                 }
+                onSubmitted(true)
             }.onFailure { err ->
                 val msg = err.message ?: "Failed to deliver text to TV."
                 _remoteFeedback.value = msg
                 healthMonitor.addLog(DiagnosticSeverity.WARN, "Keyboard", msg, "Did not report fake success")
+                onSubmitted(false)
             }
         }
     }
 
     fun clearTvTextField() {
-        if (!controlConnected.value) {
+        if (!controlReady.value) {
             _remoteFeedback.value = "Connect to TV first."
             return
         }
+        val lengthHint = maxOf(_searchFieldText.value.length, lastLiveSyncedText.length)
         viewModelScope.launch {
-            val result = wifiController.clearFocusedText()
+            val result = wifiController.clearFocusedText(knownTextLengthHint = lengthHint)
             result.onSuccess { msg ->
+                lastLiveSyncedText = ""
                 _remoteFeedback.value = msg
                 healthMonitor.recordSuccessfulCommand("Clear TV Field")
             }.onFailure { err ->
@@ -642,9 +1030,13 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun searchOnYouTube(rawQuery: String) {
-        if (!controlConnected.value) {
+    fun searchOnYouTube(
+        rawQuery: String,
+        onSubmitted: (Boolean) -> Unit = {},
+    ) {
+        if (!controlReady.value) {
             _remoteFeedback.value = if (wifiController.hasSavedPairing()) "Reconnecting…" else "Connect to TV first."
+            onSubmitted(false)
             return
         }
         val parsed = com.lumio.tvremote.wifi.VoiceQueryParser.parse(rawQuery)
@@ -652,17 +1044,20 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.YouTubeSearch -> parsed.query
             is com.lumio.tvremote.wifi.VoiceQueryParser.ParsedQuery.GeneralSearch -> parsed.query
         }
+        _searchFieldText.value = cleanQuery
         val uri = com.lumio.tvremote.wifi.VoiceQueryParser.buildYouTubeSearchUri(cleanQuery)
         viewModelScope.launch {
             val res = wifiController.launchAppLink(uri)
             res.onSuccess {
                 _remoteFeedback.value =
-                    "Sent YouTube search link for \"$cleanQuery\" to TV. (Note: V2 protocol does not confirm visual results.)"
+                    "Sent YouTube search for \"$cleanQuery\" to TV. (Note: V2 protocol does not confirm visual results.)"
                 healthMonitor.recordSuccessfulCommand("YouTube Search: $cleanQuery")
+                onSubmitted(true)
             }.onFailure { err ->
                 val msg = "YouTube search failed: ${err.message ?: "Socket error"}"
                 _remoteFeedback.value = msg
                 healthMonitor.recordCommandFailure("YouTube Search", msg)
+                onSubmitted(false)
             }
         }
     }
@@ -672,11 +1067,25 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     fun sendDeleteKey() = sendWifiKey(RemoteAction.BACK, TvKeyCode.FORWARD_DEL)
     fun openSearchOnTv() = sendWifiKey(RemoteAction.VOICE_SEARCH, TvKeyCode.SEARCH)
 
-    fun saveTldrPackage(packageName: String) {
+    fun saveTldrPackage(packageName: String, verifiedFromTv: Boolean = true) {
         val cleaned = packageName.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
         _tldrPackageName.value = cleaned
-        prefs.edit().putString("tldr_package_name", cleaned).apply()
-        _remoteFeedback.value = "Saved TLDR target: $cleaned"
+        _tldrPackageVerified.value = verifiedFromTv
+        _tldrInstallStatus.value = when {
+            verifiedFromTv -> TldrInstallStatus.DETECTED_BY_TV
+            seenTvPackages.any { it.equals(cleaned, ignoreCase = true) } -> TldrInstallStatus.DETECTED_BY_TV
+            else -> TldrInstallStatus.UNKNOWN
+        }
+        _tldrStatusMessage.value = null
+        prefs.edit()
+            .putString("tldr_package_name", cleaned)
+            .putBoolean("tldr_package_verified", verifiedFromTv)
+            .apply()
+        _remoteFeedback.value = if (verifiedFromTv) {
+            "Saved verified TLDR package: $cleaned"
+        } else {
+            "Saved TLDR target: $cleaned"
+        }
     }
 
     fun toggleSpokenReplies() {
@@ -689,47 +1098,71 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     fun onVoicePermissionResult(granted: Boolean) {
         if (!granted) {
             _voiceListening.value = false
-            val msg = "Microphone permission denied. Allow RECORD_AUDIO to use TV voice control."
+            val msg = "Microphone permission denied. Allow RECORD_AUDIO in Android Settings to use voice search."
             _remoteFeedback.value = msg
             _assistantState.value = VoiceAssistantUiState(
                 visible = true,
                 phase = VoiceAssistantPhase.ERROR,
+                statusOverride = "Microphone Permission Needed",
                 errorText = msg,
             )
             return
         }
         ttsHelper.stop()
-        voiceHelper.stop()
         tvVoiceStreamer.stop(notifyEnd = false)
         voiceSessionWaitJob?.cancel()
         _voicePartialText.value = ""
 
-        if (!controlConnected.value) {
+        val tvOnline = controlReady.value
+        _assistantState.value = VoiceAssistantUiState(
+            visible = true,
+            phase = VoiceAssistantPhase.LISTENING,
+            statusOverride = if (tvOnline) {
+                "Listening — speak command for TV…"
+            } else {
+                "TV offline — listening on phone only"
+            },
+            transcript = "",
+            errorText = null,
+            showPhoneMicFallback = false,
+        )
+        if (!tvOnline && wifiController.hasSavedPairing()) {
+            ensureAutoConnect()
+        }
+        voiceHelper.start()
+    }
+
+    /**
+     * Optional secondary trigger for the TV's own built-in Google Assistant (KEYCODE_ASSIST).
+     */
+    fun triggerTvNativeAssistant() {
+        ttsHelper.stop()
+        voiceHelper.stop()
+        tvVoiceStreamer.stop(notifyEnd = false)
+        voiceSessionWaitJob?.cancel()
+        if (!controlReady.value) {
             _assistantState.value = VoiceAssistantUiState(
                 visible = true,
                 phase = VoiceAssistantPhase.ERROR,
                 statusOverride = "TV Offline",
-                errorText = "Your Lumio TV is offline. Turn it on to use TV Google Assistant, or tap 'Use Phone Mic → TV' below for weather/news/info.",
+                errorText = "Your Lumio TV is offline — could not activate TV Google Assistant.",
                 showPhoneMicFallback = true,
             )
             if (wifiController.hasSavedPairing()) ensureAutoConnect()
             return
         }
-
-        // Genuine Android TV Remote Protocol V2 voice flow:
-        // Send KEYCODE_ASSIST (219) to wake the TV's built-in Google Assistant.
-        // If the TV sends RemoteVoiceBegin(sessionId), we immediately stream live PCM audio to it!
         _assistantState.value = VoiceAssistantUiState(
             visible = true,
             phase = VoiceAssistantPhase.PROCESSING,
-            statusOverride = "Activating TV Google Assistant…",
+            statusOverride = "Waking TV Google Assistant…",
             transcript = "",
             showPhoneMicFallback = false,
         )
         viewModelScope.launch {
-            val res = runCatching { wifiController.sendKey(TvKeyCode.ASSIST) }.getOrElse { Result.failure(it) }
+            // Android TV Remote Protocol V2 sends RemoteVoiceBegin in response to KEYCODE_SEARCH (84).
+            val res = runCatching { wifiController.sendKey(TvKeyCode.SEARCH) }.getOrElse { Result.failure(it) }
             if (res.isFailure) {
-                val err = res.exceptionOrNull()?.message ?: "Failed to activate TV Assistant."
+                val err = res.exceptionOrNull()?.message ?: "Failed to send Assistant key to TV."
                 _assistantState.value = VoiceAssistantUiState(
                     visible = true,
                     phase = VoiceAssistantPhase.ERROR,
@@ -738,20 +1171,17 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                 )
                 return@launch
             }
-            _remoteFeedback.value = "Sent Google Assistant command to TV"
-            healthMonitor.recordSuccessfulCommand("TV Google Assistant (KEYCODE_ASSIST)")
-
+            val waitMs = if (wifiController.tvVoiceSupported.value) 2_600L else 1_200L
             voiceSessionWaitJob = viewModelScope.launch {
-                delay(2_600L)
-                // If TV did not open a RemoteVoiceBegin audio stream, report honestly!
+                delay(waitMs)
                 if (activeTvVoiceSessionId < 0 && _assistantState.value.visible) {
                     _assistantState.value = VoiceAssistantUiState(
                         visible = true,
                         phase = VoiceAssistantPhase.RESULT,
-                        statusOverride = "TV Assistant opened",
+                        statusOverride = "TV Assistant wake sent",
                         answer = AssistantAnswer(
-                            headline = "Google Assistant activated on TV",
-                            body = "Your TV didn't open a remote phone-mic audio stream (${if (wifiController.tvVoiceSupported.value) "firmware waited on TV mic" else "voice bit not advertised"}). You can speak toward your TV/physical remote — or tap 'Use Phone Mic → TV' below.",
+                            headline = "Sent Assistant key to TV",
+                            body = "Your TV did not open a remote phone-mic audio stream. Speak to your physical TV remote, or tap 'Use Phone Mic → TV' below.",
                             spokenText = "",
                             source = "Android TV Remote V2",
                             dateLabel = "On TV",
@@ -857,7 +1287,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun processVoiceQuery(spoken: String, bypassDebounce: Boolean) {
-        val cleaned = spoken.trim()
+        val cleaned = com.lumio.tvremote.wifi.VoiceQueryParser.formatDisplayQuery(spoken)
         if (cleaned.isEmpty()) return
 
         // Prevent duplicate accidental executions within 1.5s
@@ -870,6 +1300,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
         lastAssistantQuery = cleaned
         lastAssistantQueryAtMs = now
+        _searchFieldText.value = cleaned
 
         _assistantState.value = VoiceAssistantUiState(
             visible = true,
@@ -902,6 +1333,25 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     val answer = LiveAssistantDataSource.fetchGeneralKnowledge(intent.query)
                     deliverAnswerToTv(category = "INFO", query = cleaned, answer = answer)
                 }
+                is VoiceAssistantRouter.AssistantIntent.Unsupported -> {
+                    _remoteFeedback.value = "Unsupported voice command"
+                    healthMonitor.addLog(
+                        DiagnosticSeverity.INFO,
+                        "VoiceAssistant",
+                        "Unsupported command: ${intent.query}",
+                        "Reported limitation honestly",
+                    )
+                    showAssistantAnswer(
+                        AssistantAnswer(
+                            headline = "Not supported on Lumio TV Remote",
+                            body = intent.reason,
+                            spokenText = intent.reason,
+                            source = "Lumio TV Remote",
+                            dateLabel = "Unsupported",
+                            isError = true,
+                        ),
+                    )
+                }
                 is VoiceAssistantRouter.AssistantIntent.YouTubeSearch -> {
                     executeYouTubeAssistantSearch(intent)
                 }
@@ -923,7 +1373,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         val host = pairedHost.value.trim()
-        if (!controlConnected.value || host.isBlank()) {
+        if (!controlReady.value || host.isBlank()) {
             // TV is offline — show answer cleanly on phone with honest note
             showAssistantAnswer(
                 answer.copy(
@@ -951,8 +1401,6 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         )
 
         if (companionRes.isSuccess) {
-            // Bring integrated Lumio TV Display activity to foreground if needed
-            runCatching { wifiController.launchAppLink("market://launch?id=com.lumio.tvremote.debug") }
             _remoteFeedback.value = "Sent to TV"
             healthMonitor.recordSuccessfulCommand("TV Display: $category")
             showAssistantAnswer(
@@ -967,24 +1415,25 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        // Companion app not running yet: honestly open the search URL on TV via V2 if available
-        val searchUrl = answer.webSearchUrl ?: VoiceAssistantRouter.buildGoogleSearchUri(query)
-        val v2Res = runCatching { wifiController.launchAppLink(searchUrl) }
-        val note = if (v2Res.isSuccess) {
-            "Sent search link to TV browser. For custom Weather/News TV cards, install the Lumio TV Display companion APK on your TV."
-        } else {
-            "Could not reach Lumio TV Display companion on port 8787."
+        // Companion app not running on port 8787: preserve full answer and report honestly.
+        // Remote V2 has no info-card display API and Lumio Vision has no built-in Chrome browser.
+        val reason = companionRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+        val note = buildString {
+            append("(TV card requires 'Lumio TV Display' open on your TV — showing full answer here because Remote V2 cannot display cards and Lumio Vision has no built-in Chrome browser.")
+            if (reason != null) append(" Details: $reason")
+            append(")")
         }
+        _remoteFeedback.value = "Lumio TV Display not open — answer shown on phone"
         showAssistantAnswer(
             answer.copy(
-                headline = if (v2Res.isSuccess) "Sent to TV Browser" else answer.headline,
-                body = if (v2Res.isSuccess) note else "${answer.body}\n\n($note)",
+                body = "${answer.body}\n\n$note",
+                isError = false,
             ),
         )
     }
 
     private suspend fun executeYouTubeAssistantSearch(intent: VoiceAssistantRouter.AssistantIntent.YouTubeSearch) {
-        if (!controlConnected.value) {
+        if (!controlReady.value) {
             showAssistantAnswer(
                 AssistantAnswer(
                     headline = "TV is offline",
@@ -1035,7 +1484,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private suspend fun executeTvAssistantControl(action: VoiceAssistantRouter.TvAssistantAction) {
-        if (!controlConnected.value) {
+        if (!controlReady.value) {
             showAssistantAnswer(
                 AssistantAnswer(
                     headline = "TV is offline",
@@ -1050,6 +1499,34 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
+        if (action == VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR) {
+            val tldrRes = performTldrLaunchOnTv()
+            tldrRes.onSuccess { msg ->
+                showAssistantAnswer(
+                    AssistantAnswer(
+                        headline = "TLDR on Lumio TV",
+                        body = msg,
+                        spokenText = "Sent TLDR launch command to your TV.",
+                        source = "Lumio TV Display / V2",
+                        dateLabel = "On TV",
+                    ),
+                )
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not launch TLDR on your TV."
+                showAssistantAnswer(
+                    AssistantAnswer(
+                        headline = "TLDR could not launch",
+                        body = msg,
+                        spokenText = msg,
+                        source = "Lumio TV Display / V2",
+                        dateLabel = "Error",
+                        isError = true,
+                    ),
+                )
+            }
+            return
+        }
+
         val sendResult: Result<Unit> = try {
             when (action) {
                 VoiceAssistantRouter.TvAssistantAction.OPEN_NETFLIX ->
@@ -1058,11 +1535,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     wifiController.launchAppLink("https://www.youtube.com")
                 VoiceAssistantRouter.TvAssistantAction.OPEN_PRIME ->
                     wifiController.launchAppLink("https://www.primevideo.com")
-                VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR -> {
-                    val pkg = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
-                    val link = if (pkg.contains("://")) pkg else "market://launch?id=$pkg"
-                    wifiController.launchAppLink(link)
-                }
+                VoiceAssistantRouter.TvAssistantAction.OPEN_TLDR ->
+                    Result.success(Unit)
                 VoiceAssistantRouter.TvAssistantAction.OPEN_LIVE_TV -> wifiController.sendKey(TvKeyCode.GUIDE)
                 VoiceAssistantRouter.TvAssistantAction.GO_HOME -> wifiController.sendKey(TvKeyCode.HOME)
                 VoiceAssistantRouter.TvAssistantAction.GO_BACK -> wifiController.sendKey(TvKeyCode.BACK)
@@ -1142,6 +1616,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         RemoteAction.LIVE_TV -> TvKeyCode.GUIDE
         RemoteAction.TV_MODE -> TvKeyCode.TV
         RemoteAction.SETTINGS -> TvKeyCode.SETTINGS
+        RemoteAction.BOOKMARK -> TvKeyCode.BOOKMARK
         RemoteAction.MENU -> TvKeyCode.MENU
         RemoteAction.VOLUME_UP -> TvKeyCode.VOLUME_UP
         RemoteAction.VOLUME_DOWN -> TvKeyCode.VOLUME_DOWN
@@ -1149,6 +1624,8 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         RemoteAction.CHANNEL_UP -> TvKeyCode.CHANNEL_UP
         RemoteAction.CHANNEL_DOWN -> TvKeyCode.CHANNEL_DOWN
         RemoteAction.INPUT -> TvKeyCode.TV_INPUT
+        RemoteAction.PLAY -> TvKeyCode.MEDIA_PLAY
+        RemoteAction.PAUSE -> TvKeyCode.MEDIA_PAUSE
         RemoteAction.PLAY_PAUSE -> TvKeyCode.MEDIA_PLAY_PAUSE
         RemoteAction.STOP -> TvKeyCode.MEDIA_STOP
         RemoteAction.REWIND -> TvKeyCode.MEDIA_REWIND
@@ -1229,9 +1706,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             _wifiFeedback.value = "Verifying PIN via SHA-256 secret exchange…"
             val result = wifiController.submitPairingPin(pin)
             result.onSuccess {
-                _wifiFeedback.value = "Paired successfully! Connected to ${pairedHost.value}:6466."
-                _remoteFeedback.value = "Connected to ${pairedHost.value}"
-                healthMonitor.updateTvConnectionHealth(HealthIndicator.GREEN, "Connected to ${pairedHost.value}:6466")
+                _wifiFeedback.value = "Paired successfully! Connecting to your Lumio TV…"
+                _remoteFeedback.value = "Connecting…"
+                healthMonitor.updateTvConnectionHealth(HealthIndicator.YELLOW, "Connecting…")
                 onPairedSuccess()
             }.onFailure { err ->
                 val msg = err.message ?: "PIN verification failed."

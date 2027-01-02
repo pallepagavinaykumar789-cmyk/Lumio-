@@ -13,23 +13,23 @@ enum class ThemeMode(val label: String) {
     LIGHT("Light"),
 }
 
-val LumioBackground = Color(0xFF0E1117)
-val LumioSurface = Color(0xFF161B24)
-val LumioSurfaceElevated = Color(0xFF1F2633)
-val LumioBorder = Color(0xFF2B3447)
-val LumioAccent = Color(0xFF4DA3FF)
-val LumioAccentSoft = Color(0xFF1D3554)
-val LumioGreen = Color(0xFF2ECC71)
+val LumioBackground = Color(0xFF090A0D)
+val LumioSurface = Color(0xFF111317)
+val LumioSurfaceElevated = Color(0xFF181B21)
+val LumioBorder = Color(0xFF252A33)
+val LumioAccent = Color(0xFF3898FF)
+val LumioAccentSoft = Color(0xFF12263F)
+val LumioGreen = Color(0xFF22C55E)
 val LumioYellow = Color(0xFFF5B041)
-val LumioRed = Color(0xFFFF5C5C)
-val LumioGrey = Color(0xFF6B7689)
-val LumioTextPrimary = Color(0xFFF2F5FA)
-val LumioTextSecondary = Color(0xFF9AA7BD)
+val LumioRed = Color(0xFFEF4444)
+val LumioGrey = Color(0xFF717884)
+val LumioTextPrimary = Color(0xFFF2F4F7)
+val LumioTextSecondary = Color(0xFF9AA2AE)
 
 private val LumioDarkColorScheme = darkColorScheme(
     primary = LumioAccent,
-    onPrimary = Color(0xFF051326),
-    secondary = Color(0xFF8AA4C8),
+    onPrimary = Color(0xFF04111F),
+    secondary = Color(0xFF8C96A6),
     background = LumioBackground,
     onBackground = LumioTextPrimary,
     surface = LumioSurface,

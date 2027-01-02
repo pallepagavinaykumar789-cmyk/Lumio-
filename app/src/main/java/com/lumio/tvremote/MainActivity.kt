@@ -9,12 +9,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Keyboard
@@ -24,10 +30,9 @@ import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -40,10 +45,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -108,8 +116,11 @@ class MainActivity : ComponentActivity() {
                 val hapticStrength by vm.hapticStrength.collectAsState()
                 val remoteFeedback by vm.remoteFeedback.collectAsState()
                 val tldrPackageName by vm.tldrPackageName.collectAsState()
+                val tldrPackageVerified by vm.tldrPackageVerified.collectAsState()
+                val tldrInstallStatus by vm.tldrInstallStatus.collectAsState()
+                val tldrChecking by vm.tldrChecking.collectAsState()
+                val tldrStatusMessage by vm.tldrStatusMessage.collectAsState()
                 val isVoiceListening by vm.voiceListening.collectAsState()
-                val voicePartialText by vm.voicePartialText.collectAsState()
                 val pendingVoiceQuery by vm.pendingVoiceQuery.collectAsState()
                 val assistantState by vm.assistantState.collectAsState()
                 val spokenRepliesEnabled by vm.spokenRepliesEnabled.collectAsState()
@@ -119,13 +130,18 @@ class MainActivity : ComponentActivity() {
                 val discoveryError by vm.discoveryError.collectAsState()
                 val pairingState by vm.pairingState.collectAsState()
                 val lastProbe by vm.lastProbe.collectAsState()
-                val controlConnected by vm.controlConnected.collectAsState()
+                val controlReady by vm.controlReady.collectAsState()
+                val credentialRejected by vm.credentialRejected.collectAsState()
                 val pairedHost by vm.pairedHost.collectAsState()
                 val pairedName by vm.pairedName.collectAsState()
                 val lastProtocolEvent by vm.lastProtocolEvent.collectAsState()
                 val currentAppPackage by vm.currentAppPackage.collectAsState()
+                val seenTvPackages by vm.seenTvPackagesFlow.collectAsState()
                 val volumeState by vm.volumeState.collectAsState()
                 val imeState by vm.imeState.collectAsState()
+                val tvSystemInfo by vm.tvSystemInfo.collectAsState()
+                val tvVoiceSupported by vm.tvVoiceSupported.collectAsState()
+                val searchFieldText by vm.searchFieldText.collectAsState()
                 val wifiFeedback by vm.wifiFeedback.collectAsState()
                 val healthSnapshot by vm.healthMonitor.snapshot.collectAsState()
                 val healthLogs by vm.healthMonitor.logs.collectAsState()
@@ -134,6 +150,7 @@ class MainActivity : ComponentActivity() {
                 VoiceAssistantDialog(
                     state = assistantState,
                     spokenRepliesEnabled = spokenRepliesEnabled,
+                    tvVoiceSupported = controlReady && tvVoiceSupported,
                     onToggleSpokenReplies = { vm.toggleSpokenReplies() },
                     onRetryListen = {
                         val granted = ContextCompat.checkSelfPermission(
@@ -153,6 +170,17 @@ class MainActivity : ComponentActivity() {
                         ) == PackageManager.PERMISSION_GRANTED
                         if (granted) {
                             vm.startPhoneSpeechFallback()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onStartTvVoiceStream = {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            vm.triggerTvNativeAssistant()
                         } else {
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
@@ -215,7 +243,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pinState = pairingState as? PairingState.PinRequired
-                if (currentTab == AppTab.REMOTE && pinState != null) {
+                if (currentTab == AppTab.REMOTE && pinState != null && (!vm.hasSavedPairing() || credentialRejected)) {
                     var pinInput by remember(pinState.host) { mutableStateOf("") }
                     AlertDialog(
                         onDismissRequest = { },
@@ -255,14 +283,46 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     bottomBar = {
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            AppTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = currentTab == tab,
-                                    onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color(0xFF0C0E12))
+                                .navigationBarsPadding(),
+                        ) {
+                            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF1F232B))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    val tint = if (selected) Color(0xFF3898FF) else Color(0xFF7B8391)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(54.dp)
+                                            .clickable { currentTab = tab },
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Icon(
+                                            imageVector = tab.icon,
+                                            contentDescription = tab.label,
+                                            tint = tint,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(
+                                            text = tab.label,
+                                            color = tint,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -277,15 +337,15 @@ class MainActivity : ComponentActivity() {
                                 connectionStatus = connectionStatus,
                                 pairedName = pairedName,
                                 hasSavedPairing = vm.hasSavedPairing(),
+                                credentialRejected = credentialRejected,
                                 volumeState = volumeState,
                                 feedback = remoteFeedback,
                                 isVoiceListening = isVoiceListening,
-                                voicePartialText = voicePartialText,
                                 hapticStrength = hapticStrength,
+                                tvSearchFocused = imeState.focused,
                                 onRetryConnect = { vm.reconnectControl() },
-                                onOpenSettings = { currentTab = AppTab.SETTINGS },
-                                onOpenKeyboard = { currentTab = AppTab.KEYBOARD },
                                 onOpenWifi = { currentTab = AppTab.WIFI },
+                                onOpenKeyboardSearch = { currentTab = AppTab.KEYBOARD },
                                 onAction = { vm.handleRemoteAction(it) },
                                 onRequestVoiceSearch = {
                                     val granted = ContextCompat.checkSelfPermission(
@@ -298,28 +358,41 @@ class MainActivity : ComponentActivity() {
                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
-                                onCancelVoiceSearch = { vm.cancelVoiceSearch() },
                             )
                             AppTab.APPS -> AppsScreen(
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 currentAppPackage = currentAppPackage,
+                                currentAppLabel = tvSystemInfo.activeAppLabel,
+                                seenTvPackages = seenTvPackages,
                                 tldrPackageName = tldrPackageName,
+                                tldrPackageVerified = tldrPackageVerified,
+                                tldrInstallStatus = tldrInstallStatus,
+                                tldrChecking = tldrChecking,
+                                tldrStatusMessage = tldrStatusMessage,
                                 hapticStrength = hapticStrength,
                                 onAction = { vm.handleRemoteAction(it) },
-                                onSaveTldrPackage = {
-                                    vm.saveTldrPackage(it)
-                                    Toast.makeText(this@MainActivity, "Saved TLDR target: $it", Toast.LENGTH_SHORT).show()
+                                onCheckTldrInstalled = { vm.checkTldrInstalledOnTv() },
+                                onSaveTldrPackage = { pkg, verifiedFromTv ->
+                                    vm.saveTldrPackage(pkg, verifiedFromTv)
+                                    val label = if (verifiedFromTv) "Saved verified TLDR: $pkg" else "Saved TLDR target: $pkg"
+                                    Toast.makeText(this@MainActivity, label, Toast.LENGTH_SHORT).show()
                                 },
                             )
                             AppTab.KEYBOARD -> KeyboardScreen(
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 imeState = imeState,
+                                tvSystemInfo = tvSystemInfo,
+                                searchText = searchFieldText,
                                 feedback = remoteFeedback,
                                 hapticStrength = hapticStrength,
-                                onSendText = { text, submitEnter, useKeyFallbackOnly ->
-                                    vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly)
+                                onSearchTextChange = { vm.updateSearchFieldText(it) },
+                                onSyncLiveText = { vm.syncLiveTextToTv(it) },
+                                onSendText = { text, submitEnter, useKeyFallbackOnly, onSubmitted ->
+                                    vm.sendTextToTv(text, submitEnter, useKeyFallbackOnly, onSubmitted)
                                 },
-                                onSearchOnYouTube = { vm.searchOnYouTube(it) },
+                                onSearchOnYouTube = { query, onSubmitted ->
+                                    vm.searchOnYouTube(query, onSubmitted)
+                                },
                                 onClearTvField = { vm.clearTvTextField() },
                                 onSendEnter = { vm.sendEnterKey() },
                                 onSendBackspace = { vm.sendBackspaceKey() },
@@ -337,7 +410,7 @@ class MainActivity : ComponentActivity() {
                                 discoveryError = discoveryError,
                                 pairingState = pairingState,
                                 lastProbe = lastProbe,
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 pairedHost = pairedHost,
                                 lastProtocolEvent = lastProtocolEvent,
                                 wifiFeedback = wifiFeedback,
@@ -369,7 +442,7 @@ class MainActivity : ComponentActivity() {
                                 discoveryError = discoveryError,
                                 pairingState = pairingState,
                                 lastProbe = lastProbe,
-                                controlConnected = controlConnected,
+                                controlConnected = controlReady,
                                 pairedHost = pairedHost,
                                 lastProtocolEvent = lastProtocolEvent,
                                 feedback = wifiFeedback,
