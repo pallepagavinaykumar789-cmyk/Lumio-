@@ -11,7 +11,7 @@ class VoiceAndKeyboardTest {
         val r1 = VoiceQueryParser.parse("I want to watch cat videos on YouTube.")
         assertTrue(r1 is VoiceQueryParser.ParsedQuery.YouTubeSearch)
         assertEquals("cat videos", (r1 as VoiceQueryParser.ParsedQuery.YouTubeSearch).query)
-        assertEquals("https://www.youtube.com/results?search_query=cat+videos", r1.youtubeSearchUri)
+        assertEquals("https://www.youtube.com/results?search_query=cat%20videos", r1.youtubeSearchUri)
 
         val r2 = VoiceQueryParser.parse("Play cat videos on YouTube")
         assertTrue(r2 is VoiceQueryParser.ParsedQuery.YouTubeSearch)
@@ -62,7 +62,15 @@ class VoiceAndKeyboardTest {
         val cat = VoiceQueryParser.parse("cat+videos+on+YouTube")
         assertTrue(cat is VoiceQueryParser.ParsedQuery.YouTubeSearch)
         assertEquals("cat videos", (cat as VoiceQueryParser.ParsedQuery.YouTubeSearch).query)
-        assertEquals("https://www.youtube.com/results?search_query=cat+videos", cat.youtubeSearchUri)
+        assertEquals("https://www.youtube.com/results?search_query=cat%20videos", cat.youtubeSearchUri)
+        assertEquals(
+            "https://www.youtube.com/results?search_query=news%20channel",
+            VoiceAssistantRouter.buildYouTubeSearchUri("news+channel"),
+        )
+        assertEquals(
+            "https://www.google.com/search?q=weather%20in%20Hyderabad",
+            VoiceAssistantRouter.buildGoogleSearchUri("weather+in+Hyderabad"),
+        )
 
         val news = VoiceQueryParser.parse("  news+channel  ")
         assertTrue(news is VoiceQueryParser.ParsedQuery.GeneralSearch)

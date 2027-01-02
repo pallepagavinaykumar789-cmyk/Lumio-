@@ -12,6 +12,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,11 +80,13 @@ private val YouTubeRed = Color(0xFFFF1A1A)
 private val PrimeBlue = Color(0xFF00A8E1)
 private val TldrAmber = Color(0xFFFFB800)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppsScreen(
     controlConnected: Boolean,
     currentAppPackage: String?,
     currentAppLabel: String? = null,
+    seenTvPackages: List<String> = emptyList(),
     tldrPackageName: String,
     tldrPackageVerified: Boolean = false,
     tldrInstallStatus: TldrInstallStatus = TldrInstallStatus.UNKNOWN,
@@ -462,6 +466,66 @@ fun AppsScreen(
                         }
                     }
                 }
+                if (seenTvPackages.isNotEmpty()) {
+                    Text(
+                        "Detected apps (tap to use as TLDR):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        seenTvPackages.forEach { pkg ->
+                            val isSelected = pkg.equals(tldrPackageName, ignoreCase = true)
+                            val isOfficialTldr = pkg.equals(LumioRemoteViewModel.DEFAULT_TLDR_PACKAGE, ignoreCase = true)
+                            val chipBg = when {
+                                isSelected -> LumioAccent.copy(alpha = 0.22f)
+                                isOfficialTldr -> TldrAmber.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            }
+                            val chipBorder = when {
+                                isSelected -> LumioAccent
+                                isOfficialTldr -> TldrAmber
+                                else -> MaterialTheme.colorScheme.outline
+                            }
+                            val chipText = when {
+                                isSelected -> LumioAccent
+                                isOfficialTldr -> TldrAmber
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            Surface(
+                                color = chipBg,
+                                border = BorderStroke(1.dp, chipBorder),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        RemoteHaptics.triggerTap(view, hapticStrength)
+                                        manualTldrPkg = pkg
+                                        onSaveTldrPackage(pkg, true)
+                                    },
+                            ) {
+                                Text(
+                                    text = if (isOfficialTldr) "$pkg (TLDR)" else pkg,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = chipText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Note: Google TV Android 14 Play Store can block market://launch?id=ai.lumiolabs.tldr links. Open 'Lumio TV Display' on your TV so this remote can check & launch TLDR directly via Android PackageManager.",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = manualTldrPkg,
                     onValueChange = { manualTldrPkg = it },

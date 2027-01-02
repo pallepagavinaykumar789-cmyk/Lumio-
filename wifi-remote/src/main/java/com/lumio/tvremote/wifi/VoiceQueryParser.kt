@@ -57,7 +57,7 @@ object VoiceQueryParser {
 
     fun buildYouTubeSearchUri(query: String): String {
         val clean = formatDisplayQuery(query)
-        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name()).replace("+", "%20")
         return "https://www.youtube.com/results?search_query=$encoded"
     }
 }

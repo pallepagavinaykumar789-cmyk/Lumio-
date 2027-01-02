@@ -74,6 +74,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
     private var seenTvPackages: Set<String> =
         prefs.getStringSet("seen_tv_packages", emptySet())?.toSet() ?: emptySet()
 
+    private val _seenTvPackages = MutableStateFlow(seenTvPackages.sorted())
+    val seenTvPackagesFlow: StateFlow<List<String>> = _seenTvPackages.asStateFlow()
+
     private val _tldrPackageName = MutableStateFlow(
         prefs.getString("tldr_package_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_TLDR_PACKAGE,
     )
@@ -330,6 +333,7 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
                     if (seenTvPackages.none { it.equals(clean, ignoreCase = true) }) {
                         val updated = seenTvPackages + clean
                         seenTvPackages = updated
+                        _seenTvPackages.value = updated.sorted()
                         prefs.edit().putStringSet("seen_tv_packages", updated).apply()
                     }
                     val target = _tldrPackageName.value.trim().ifEmpty { DEFAULT_TLDR_PACKAGE }
@@ -873,9 +877,9 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         }
         return v2Res.fold(
             onSuccess = {
-                val msg = "Sent TLDR ($pkg) launch request to TV via Remote V2. (Open 'Lumio TV Display' on your TV for direct launch & exact install check.)"
+                val msg = "Sent TLDR ($pkg) request to TV via Remote V2, but Google TV Play Store may block market:// links. Open 'Lumio TV Display' on your TV for reliable direct launch & install check."
                 _tldrStatusMessage.value = msg
-                _remoteFeedback.value = "Sent TLDR ($pkg) to TV"
+                _remoteFeedback.value = "Sent TLDR ($pkg) request to TV"
                 healthMonitor.recordSuccessfulCommand("App Link: TLDR ($pkg)")
                 Result.success(msg)
             },
@@ -1397,8 +1401,6 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
         )
 
         if (companionRes.isSuccess) {
-            // Bring integrated Lumio TV Display activity to foreground if needed
-            runCatching { wifiController.launchAppLink("market://launch?id=${context.packageName}") }
             _remoteFeedback.value = "Sent to TV"
             healthMonitor.recordSuccessfulCommand("TV Display: $category")
             showAssistantAnswer(
@@ -1413,23 +1415,19 @@ class LumioRemoteViewModel(application: Application) : AndroidViewModel(applicat
             return
         }
 
-        // Companion app not running yet: honestly open the search URL on TV via V2 if available
-        val searchUrl = answer.webSearchUrl ?: VoiceAssistantRouter.buildGoogleSearchUri(query)
-        val v2Res = try {
-            wifiController.launchAppLink(searchUrl)
-        } catch (e: Exception) {
-            Result.failure(e)
+        // Companion app not running on port 8787: preserve full answer and report honestly.
+        // Remote V2 has no info-card display API and Lumio Vision has no built-in Chrome browser.
+        val reason = companionRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+        val note = buildString {
+            append("(TV card requires 'Lumio TV Display' open on your TV — showing full answer here because Remote V2 cannot display cards and Lumio Vision has no built-in Chrome browser.")
+            if (reason != null) append(" Details: $reason")
+            append(")")
         }
-        val note = if (v2Res.isSuccess) {
-            "Sent search link to TV browser. For rich Weather/News/Movie TV cards, open the Lumio TV Display app on your TV."
-        } else {
-            "Could not deliver to TV (port 8787 closed and V2 link failed: ${v2Res.exceptionOrNull()?.message ?: "connection error"})."
-        }
+        _remoteFeedback.value = "Lumio TV Display not open — answer shown on phone"
         showAssistantAnswer(
             answer.copy(
-                headline = if (v2Res.isSuccess) "Sent to TV Browser" else "TV Did Not Receive Command",
-                body = if (v2Res.isSuccess) note else "${answer.body}\n\n($note)",
-                isError = v2Res.isFailure,
+                body = "${answer.body}\n\n$note",
+                isError = false,
             ),
         )
     }

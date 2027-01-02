@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
                 val pairedName by vm.pairedName.collectAsState()
                 val lastProtocolEvent by vm.lastProtocolEvent.collectAsState()
                 val currentAppPackage by vm.currentAppPackage.collectAsState()
+                val seenTvPackages by vm.seenTvPackagesFlow.collectAsState()
                 val volumeState by vm.volumeState.collectAsState()
                 val imeState by vm.imeState.collectAsState()
                 val tvSystemInfo by vm.tvSystemInfo.collectAsState()
@@ -362,6 +363,7 @@ class MainActivity : ComponentActivity() {
                                 controlConnected = controlReady,
                                 currentAppPackage = currentAppPackage,
                                 currentAppLabel = tvSystemInfo.activeAppLabel,
+                                seenTvPackages = seenTvPackages,
                                 tldrPackageName = tldrPackageName,
                                 tldrPackageVerified = tldrPackageVerified,
                                 tldrInstallStatus = tldrInstallStatus,

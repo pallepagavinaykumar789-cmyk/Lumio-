@@ -243,13 +243,13 @@ object VoiceAssistantRouter {
 
     fun buildYouTubeSearchUri(query: String): String {
         val clean = VoiceQueryParser.formatDisplayQuery(query)
-        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name()).replace("+", "%20")
         return "https://www.youtube.com/results?search_query=$encoded"
     }
 
     fun buildGoogleSearchUri(query: String): String {
         val clean = VoiceQueryParser.formatDisplayQuery(query)
-        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name())
+        val encoded = URLEncoder.encode(clean, StandardCharsets.UTF_8.name()).replace("+", "%20")
         return "https://www.google.com/search?q=$encoded"
     }
 }
